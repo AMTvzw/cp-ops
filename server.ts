@@ -3472,6 +3472,8 @@ export async function createApp() {
 
   // Vite middleware for development
   if (process.env.NODE_ENV !== "production") {
+    // Vite serveert de projectmap: hou de databasemap daar expliciet buiten.
+    app.use("/data", (_req, res) => res.status(404).end());
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: "spa",
@@ -3495,10 +3497,12 @@ const isDirectRun = (() => {
 
 if (isDirectRun) {
   const PORT = Number(process.env.PORT) || 31987;
+  // De ontwikkelserver geeft broncode prijs: standaard enkel bereikbaar vanaf deze computer.
+  const HOST = process.env.LISTEN_HOST || (process.env.NODE_ENV === "production" ? "0.0.0.0" : "127.0.0.1");
   createApp()
     .then((app) => {
-      app.listen(PORT, "0.0.0.0", () => {
-        console.log(`Server running on http://localhost:${PORT}`);
+      app.listen(PORT, HOST, () => {
+        console.log(`Server running on http://localhost:${PORT} (listening on ${HOST})`);
       });
     })
     .catch((err) => {

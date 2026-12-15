@@ -105,6 +105,8 @@ npm run dev
 
 The app starts with the backend and frontend in one process (via `server.ts` + Vite middleware).
 
+The development server also serves source files, so it only listens on `127.0.0.1` by default. Set `LISTEN_HOST=0.0.0.0` to test from another device on a trusted network. Never expose it to the internet; use a production build instead.
+
 ## Build for Production
 
 ```bash
