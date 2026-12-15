@@ -1,17 +1,24 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useParams, Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { 
   Plus, Users, Activity, FileText, Settings, 
   ChevronRight, MapPin, Clock, CheckCircle2, 
   AlertCircle, Download, Send, Trash2, UserPlus, Pencil, Save, X,
-  Building2, Phone, LogOut, Megaphone, BarChart3
+  Building2, Phone, LogOut, Megaphone, BarChart3, LayoutList
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { format } from 'date-fns';
 import { enUS, nl } from 'date-fns/locale';
 import { useUser, Role } from '../contexts/UserContext';
-import { fetchJsonSafe } from '../utils/http';
+import {
+  markDataFresh, reportConnectionProblem, resetConnectionState,
+  trackedFetch, trackedFetchJson, useConnectionState,
+} from '../utils/connection';
+import ConfirmDeleteDialog from './ConfirmDeleteDialog';
+import ConnectionBanner from './ConnectionBanner';
+import LiveBoard from './LiveBoard';
+import type { BoardIntervention } from './LiveBoard';
 import LanguageSelector from './LanguageSelector';
 
 interface Event {
@@ -116,6 +123,8 @@ interface Intervention {
   open_seconds_calculated_at?: string;
   status_durations?: InterventionStatusDuration[];
   team_history?: InterventionTeamHistory[];
+  urgency?: BoardIntervention['urgency'];
+  services?: BoardIntervention['services'];
   teams: TeamInIntervention[];
 }
 
@@ -169,7 +178,7 @@ interface EventFormState {
   description: string;
 }
 
-type EventTab = 'info' | 'interventions' | 'statistics' | 'team_status' | 'teams' | 'logs' | 'settings';
+type EventTab = 'live' | 'info' | 'interventions' | 'statistics' | 'team_status' | 'teams' | 'logs' | 'settings';
 
 type EventTabConfig = {
   id: EventTab;
@@ -178,7 +187,32 @@ type EventTabConfig = {
   roles?: Role[];
 };
 
+const NIGHT_KEY = 'cp-ops-night';
+const NIGHT_VARS = {
+  '--app-primary': '#8fb0ff',
+  '--app-primary-hover': '#a9c2ff',
+  '--app-on-primary': '#0d1526',
+  '--app-bg': '#0d1526',
+  '--app-surface': '#17223a',
+  '--app-surface-alt': '#0d1526',
+  '--app-text': '#eef2fa',
+  '--app-muted': '#b3bfd6',
+  '--app-border': '#33425f',
+  '--board-waiting': '#3d3a12',
+  '--board-free': '#7fdcae',
+};
+const DAY_VARS = { '--board-waiting': '#fdf9b8', '--board-free': '#1d6b45' };
+
+const readNight = () => {
+  try {
+    return window.localStorage.getItem(NIGHT_KEY) === '1';
+  } catch {
+    return false;
+  }
+};
+
 const EVENT_TABS: EventTabConfig[] = [
+  { id: 'live', label: 'Live bord', icon: LayoutList, roles: ['ROOT', 'ADMIN', 'OPERATOR'] },
   { id: 'info', label: 'Evenementinfo', icon: FileText },
   { id: 'interventions', label: 'Interventies', icon: Activity },
   { id: 'team_status', label: 'Ploegstatus', icon: Users },
@@ -288,6 +322,23 @@ export default function EventDetail() {
   const [teamStatusSaveState, setTeamStatusSaveState] = useState<Record<number, 'saving' | 'saved' | 'error'>>({});
   const [interventionTeamStatusSaveState, setInterventionTeamStatusSaveState] = useState<Record<string, 'saving' | 'saved' | 'error'>>({});
 
+  const { problem: connectionProblem } = useConnectionState();
+  const refreshInFlight = useRef(false);
+  const [night, setNight] = useState(readNight);
+  const isLive = activeTab === 'live' && hasRole(['ROOT', 'ADMIN', 'OPERATOR']);
+  const toggleNight = () => {
+    const next = !night;
+    setNight(next);
+    try {
+      window.localStorage.setItem(NIGHT_KEY, next ? '1' : '0');
+    } catch {
+      // Geen opslag beschikbaar: de keuze geldt dan enkel voor dit bezoek.
+    }
+  };
+  const [showDeleteEvent, setShowDeleteEvent] = useState(false);
+  const [exportBeforeDelete, setExportBeforeDelete] = useState(true);
+  const [interventionToDelete, setInterventionToDelete] = useState<Intervention | null>(null);
+
   const setActiveTab = (nextTab: EventTab) => {
     setActiveTabState(nextTab);
     const nextParams = new URLSearchParams(searchParams);
@@ -306,8 +357,37 @@ export default function EventDetail() {
   };
 
   useEffect(() => {
+    resetConnectionState();
     void fetchData();
   }, [id]);
+
+  // Verbinding weg: blijf proberen, op elk tabblad.
+  useEffect(() => {
+    if (!connectionProblem) return;
+    const interval = window.setInterval(() => void refreshNow(), 5000);
+    return () => window.clearInterval(interval);
+  }, [connectionProblem, id, eventFormDirty, eventAnnouncementDirty]);
+
+  // Tabbladen zonder live verversing: controleer enkel of de server bereikbaar is.
+  // Zonder cookies, zodat dit een inactieve sessie niet kunstmatig openhoudt.
+  useEffect(() => {
+    if (connectionProblem || activeTab === 'live' || activeTab === 'team_status' || activeTab === 'interventions') return;
+    const interval = window.setInterval(() => {
+      trackedFetch('/api/settings', { credentials: 'omit' }).catch(() => undefined);
+    }, 15000);
+    return () => window.clearInterval(interval);
+  }, [connectionProblem, activeTab]);
+
+  useEffect(() => {
+    const handleOffline = () => reportConnectionProblem('offline');
+    const handleOnline = () => void refreshNow();
+    window.addEventListener('offline', handleOffline);
+    window.addEventListener('online', handleOnline);
+    return () => {
+      window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('online', handleOnline);
+    };
+  }, [id, eventFormDirty, eventAnnouncementDirty]);
 
   useEffect(() => {
     const nextTab = searchParams.get('tab') as EventTab | null;
@@ -323,7 +403,7 @@ export default function EventDetail() {
   }, [isViewer, activeTab]);
 
   useEffect(() => {
-    if (activeTab !== 'team_status' && activeTab !== 'interventions') return;
+    if (activeTab !== 'live' && activeTab !== 'team_status' && activeTab !== 'interventions') return;
     const interval = window.setInterval(() => {
       void fetchData({ background: true });
     }, 15000);
@@ -339,10 +419,12 @@ export default function EventDetail() {
       setMessagesByIntervention({});
       return;
     }
+    // Eén request per interventie: enkel doen waar de berichten ook getoond worden.
+    if (activeTab !== 'interventions') return;
 
     Promise.all(interventions.map(inter => fetchInterventionMessages(inter.id)))
       .catch(err => console.error(err));
-  }, [interventions]);
+  }, [interventions, activeTab === 'interventions']);
 
   useEffect(() => {
     setTeamNameDrafts(prev => {
@@ -385,17 +467,27 @@ export default function EventDetail() {
     return () => window.clearInterval(interval);
   }, []);
 
+  const refreshNow = async () => {
+    if (refreshInFlight.current) return;
+    refreshInFlight.current = true;
+    try {
+      await fetchData({ background: true });
+    } finally {
+      refreshInFlight.current = false;
+    }
+  };
+
   const fetchData = async ({ background = false }: { background?: boolean } = {}) => {
     if (!background) setLoading(true);
     try {
       const [eventResult, interResult, teamResult, teamTypeResult, aidPostResult, statusResult, logUsersResult] = await Promise.all([
-        fetchJsonSafe<Event>(`/api/events/${id}`),
-        fetchJsonSafe<Intervention[]>(`/api/events/${id}/interventions`),
-        fetchJsonSafe<Team[]>(`/api/events/${id}/teams`),
-        fetchJsonSafe<TeamType[]>(`/api/events/${id}/team-types`),
-        fetchJsonSafe<AidPost[]>(`/api/events/${id}/aid-posts`),
-        fetchJsonSafe<Status[]>(`/api/events/${id}/statuses`),
-        fetchJsonSafe<LogUser[]>(`/api/events/${id}/log-users`)
+        trackedFetchJson<Event>(`/api/events/${id}`),
+        trackedFetchJson<Intervention[]>(`/api/events/${id}/interventions`),
+        trackedFetchJson<Team[]>(`/api/events/${id}/teams`),
+        trackedFetchJson<TeamType[]>(`/api/events/${id}/team-types`),
+        trackedFetchJson<AidPost[]>(`/api/events/${id}/aid-posts`),
+        trackedFetchJson<Status[]>(`/api/events/${id}/statuses`),
+        trackedFetchJson<LogUser[]>(`/api/events/${id}/log-users`)
       ]);
 
       const hasUnauthorized = [
@@ -409,6 +501,14 @@ export default function EventDetail() {
       ].some(({ response }) => response.status === 401);
       if (hasUnauthorized) {
         navigate(`/${languageCode}`);
+        return;
+      }
+
+      // Serverfout: laat de laatst bekende gegevens staan in plaats van lijsten leeg te maken.
+      const coreResults = [eventResult, interResult, teamResult, teamTypeResult, aidPostResult, statusResult];
+      if (coreResults.some(({ response }) => response.status >= 500)) {
+        const gatewayDown = coreResults.some(({ response }) => [502, 503, 504].includes(response.status));
+        reportConnectionProblem(gatewayDown ? 'offline' : 'server');
         return;
       }
 
@@ -436,6 +536,7 @@ export default function EventDetail() {
       }
       if (interData) setInterventions(interData);
       if (teamData) setTeams(teamData);
+      if (interData && teamData) markDataFresh();
       if (Array.isArray(teamTypeData)) {
         setTeamTypes(teamTypeData);
         setNewTeam(prev => ({
@@ -469,7 +570,7 @@ export default function EventDetail() {
         }
       }
 
-      const eventAnnouncementResult = await fetchJsonSafe<{
+      const eventAnnouncementResult = await trackedFetchJson<{
         message?: string;
         bg_color?: string;
         is_active?: unknown;
@@ -492,8 +593,8 @@ export default function EventDetail() {
 
       if (hasRole(['ROOT', 'ADMIN'])) {
         const [usersRes, assignedRes] = await Promise.all([
-          fetch('/api/users'),
-          fetch(`/api/events/${id}/assignments`),
+          trackedFetch('/api/users'),
+          trackedFetch(`/api/events/${id}/assignments`),
         ]);
         if (usersRes.ok) {
           const usersData = await usersRes.json();
@@ -541,7 +642,7 @@ export default function EventDetail() {
 
     setLogsLoading(true);
     try {
-      const res = await fetch(`/api/events/${id}/logs?${params.toString()}`);
+      const res = await trackedFetch(`/api/events/${id}/logs?${params.toString()}`);
       if (!res.ok) return;
       const data = await res.json();
       const items = Array.isArray(data?.items) ? data.items : [];
@@ -556,7 +657,7 @@ export default function EventDetail() {
   };
 
   const fetchInterventionMessages = async (interventionId: number) => {
-    const res = await fetch(`/api/interventions/${interventionId}/messages`);
+    const res = await trackedFetch(`/api/interventions/${interventionId}/messages`);
     if (!res.ok) return;
     const data = await res.json();
     const messages = Array.isArray(data) ? data : [];
@@ -782,7 +883,7 @@ export default function EventDetail() {
 
   const handleAddIntervention = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = await fetch(`/api/events/${id}/interventions`, {
+    const res = await trackedFetch(`/api/events/${id}/interventions`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(newIntervention)
@@ -820,7 +921,7 @@ export default function EventDetail() {
       alert('Titel is verplicht');
       return;
     }
-    const res = await fetch(`/api/interventions/${interventionId}`, {
+    const res = await trackedFetch(`/api/interventions/${interventionId}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -848,7 +949,7 @@ export default function EventDetail() {
     const destinationAidPostId = statusAidPostDrafts[statusKey];
     const previousInterventions = interventions;
     setInterventionTeamStatusSaveState(prev => ({ ...prev, [statusKey]: 'saving' }));
-    const res = await fetch(`/api/interventions/${interId}/teams/${teamId}`, {
+    const res = await trackedFetch(`/api/interventions/${interId}/teams/${teamId}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -915,7 +1016,7 @@ export default function EventDetail() {
   const handleUnlinkTeamFromIntervention = async (interId: number, teamId: number, label = 'ontkoppelen') => {
     if (!hasRole(['ROOT', 'ADMIN', 'OPERATOR'])) return;
     const isOvtz = label.toUpperCase() === 'OVTZ';
-    const res = await fetch(`/api/interventions/${interId}/teams/${teamId}`, {
+    const res = await trackedFetch(`/api/interventions/${interId}/teams/${teamId}`, {
       method: 'DELETE',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -936,7 +1037,7 @@ export default function EventDetail() {
   const handleUpdateStandaloneTeamStatus = async (teamId: number, statusId: number) => {
     if (!hasRole(['ROOT', 'ADMIN', 'OPERATOR'])) return;
     setTeamStatusSaveState(prev => ({ ...prev, [teamId]: 'saving' }));
-    const res = await fetch(`/api/teams/${teamId}/status`, {
+    const res = await trackedFetch(`/api/teams/${teamId}/status`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ status_id: statusId }),
@@ -968,7 +1069,7 @@ export default function EventDetail() {
       return;
     }
 
-    await fetch(`/api/events/${id}/teams`, {
+    const res = await trackedFetch(`/api/events/${id}/teams`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -976,6 +1077,11 @@ export default function EventDetail() {
         aid_post_id: newTeam.aid_post_id ? Number(newTeam.aid_post_id) : null,
       })
     });
+    if (!res.ok) {
+      const data = await res.json().catch(() => null);
+      alert(data?.error || 'Ploeg aanmaken mislukt');
+      return;
+    }
     setShowNewTeam(false);
     setNewTeam({ name: '', type: teamTypes[0]?.name || '', aid_post_id: '' });
     void fetchData({ background: true });
@@ -989,7 +1095,7 @@ export default function EventDetail() {
       return;
     }
 
-    const res = await fetch(`/api/events/${id}/aid-posts`, {
+    const res = await trackedFetch(`/api/events/${id}/aid-posts`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -1026,7 +1132,7 @@ export default function EventDetail() {
       return;
     }
 
-    const res = await fetch(`/api/aid-posts/${editingAidPostId}`, {
+    const res = await trackedFetch(`/api/aid-posts/${editingAidPostId}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -1051,7 +1157,7 @@ export default function EventDetail() {
     const name = newTeamTypeName.trim();
     if (!name) return;
 
-    const res = await fetch(`/api/events/${id}/team-types`, {
+    const res = await trackedFetch(`/api/events/${id}/team-types`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name })
@@ -1082,7 +1188,7 @@ export default function EventDetail() {
     const name = editingTeamTypeName.trim();
     if (!name) return;
 
-    const res = await fetch(`/api/team-types/${editingTeamTypeId}`, {
+    const res = await trackedFetch(`/api/team-types/${editingTeamTypeId}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name })
@@ -1100,7 +1206,7 @@ export default function EventDetail() {
   const handleDeleteTeamType = async (teamTypeId: number, name: string) => {
     if (!confirm(`Weet je zeker dat je teamsoort "${name}" wilt verwijderen?`)) return;
 
-    let res = await fetch(`/api/team-types/${teamTypeId}`, {
+    let res = await trackedFetch(`/api/team-types/${teamTypeId}`, {
       method: 'DELETE',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ action: 'reject' })
@@ -1123,7 +1229,7 @@ export default function EventDetail() {
         const parsedId = Number(selectedId);
         if (!parsedId) return;
 
-        res = await fetch(`/api/team-types/${teamTypeId}`, {
+        res = await trackedFetch(`/api/team-types/${teamTypeId}`, {
           method: 'DELETE',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ action: 'reassign', reassign_to_type_id: parsedId })
@@ -1144,11 +1250,16 @@ export default function EventDetail() {
   };
 
   const handleAddMember = async (teamId: number, name: string, role: string) => {
-    await fetch(`/api/teams/${teamId}/members`, {
+    const res = await trackedFetch(`/api/teams/${teamId}/members`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name, role })
     });
+    if (!res.ok) {
+      const data = await res.json().catch(() => null);
+      alert(data?.error || 'Lid toevoegen mislukt');
+      return;
+    }
     void fetchData({ background: true });
   };
 
@@ -1165,7 +1276,7 @@ export default function EventDetail() {
       return;
     }
 
-    const res = await fetch(`/api/teams/${teamId}`, {
+    const res = await trackedFetch(`/api/teams/${teamId}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name, type, aid_post_id: aidPostId }),
@@ -1181,7 +1292,7 @@ export default function EventDetail() {
   };
 
   const handleToggleTeamDeployed = async (teamId: number, isDeployed: boolean) => {
-    const res = await fetch(`/api/teams/${teamId}`, {
+    const res = await trackedFetch(`/api/teams/${teamId}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ is_deployed: isDeployed }),
@@ -1197,7 +1308,12 @@ export default function EventDetail() {
   };
 
   const handleRemoveMember = async (memberId: number) => {
-    await fetch(`/api/members/${memberId}`, { method: 'DELETE' });
+    const res = await trackedFetch(`/api/members/${memberId}`, { method: 'DELETE' });
+    if (!res.ok) {
+      const data = await res.json().catch(() => null);
+      alert(data?.error || 'Lid verwijderen mislukt');
+      return;
+    }
     void fetchData({ background: true });
   };
 
@@ -1205,7 +1321,7 @@ export default function EventDetail() {
     if (!hasRole(['ROOT', 'ADMIN'])) return;
     if (!confirm(`Weet je zeker dat je ploeg "${teamName}" wilt verwijderen?`)) return;
 
-    const res = await fetch(`/api/teams/${teamId}`, { method: 'DELETE' });
+    const res = await trackedFetch(`/api/teams/${teamId}`, { method: 'DELETE' });
     if (!res.ok) {
       const data = await res.json().catch(() => null);
       alert(data?.error || 'Ploeg verwijderen mislukt');
@@ -1217,7 +1333,7 @@ export default function EventDetail() {
   const handleAddLog = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newLog.trim()) return;
-    await fetch(`/api/events/${id}/logs`, {
+    const res = await trackedFetch(`/api/events/${id}/logs`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -1226,6 +1342,11 @@ export default function EventDetail() {
         intervention_id: newLogContext.intervention_id ? Number(newLogContext.intervention_id) : null,
       })
     });
+    if (!res.ok) {
+      const data = await res.json().catch(() => null);
+      alert(data?.error || 'Opmerking toevoegen mislukt');
+      return;
+    }
     setNewLog('');
     setNewLogContext({ team_id: '', intervention_id: '' });
     void fetchData({ background: true });
@@ -1233,11 +1354,16 @@ export default function EventDetail() {
 
   const handleAddStatus = async (e: React.FormEvent) => {
     e.preventDefault();
-    await fetch(`/api/events/${id}/statuses`, {
+    const res = await trackedFetch(`/api/events/${id}/statuses`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(newStatus)
     });
+    if (!res.ok) {
+      const data = await res.json().catch(() => null);
+      alert(data?.error || 'Status toevoegen mislukt');
+      return;
+    }
     setNewStatus({ name: '', color: '#3b82f6', is_closed: false, is_start: false, is_busy: false });
     void fetchData({ background: true });
   };
@@ -1246,7 +1372,7 @@ export default function EventDetail() {
     const message = (newMessageByIntervention[interventionId] || '').trim();
     if (!message) return;
 
-    const res = await fetch(`/api/interventions/${interventionId}/messages`, {
+    const res = await trackedFetch(`/api/interventions/${interventionId}/messages`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ message }),
@@ -1281,7 +1407,7 @@ export default function EventDetail() {
         user_id: userId,
         aid_post_id: eventAssignedAidPostIds[userId] ? Number(eventAssignedAidPostIds[userId]) : null,
       }));
-      const res = await fetch(`/api/events/${id}/assignments`, {
+      const res = await trackedFetch(`/api/events/${id}/assignments`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ assignments }),
@@ -1297,30 +1423,22 @@ export default function EventDetail() {
     }
   };
 
-  const handleDeleteIntervention = async (interventionId: number, title: string) => {
-    if (!hasRole(['ROOT', 'ADMIN'])) return;
-    const action = prompt(
-      `Wat wil je doen met gekoppelde ploeg-statussen voor "${title}"?\n` +
-      `1 = Interventie verwijderen (koppelingen worden ook verwijderd)\n` +
-      `2 = Annuleren`,
-      '1'
-    );
-    if (action !== '1') return;
-
-    const res = await fetch(`/api/interventions/${interventionId}`, { method: 'DELETE' });
+  const handleDeleteIntervention = async (interventionId: number): Promise<string | null> => {
+    const res = await trackedFetch(`/api/interventions/${interventionId}`, { method: 'DELETE' });
     if (!res.ok) {
       const data = await res.json().catch(() => null);
-      alert(data?.error || 'Interventie verwijderen mislukt');
-      return;
+      return t(data?.error || 'Interventie verwijderen mislukt');
     }
+    setInterventionToDelete(null);
     void fetchData({ background: true });
+    return null;
   };
 
   const handleCloseEmptyIntervention = async (interventionId: number, title: string) => {
     if (!hasRole(['ROOT', 'ADMIN', 'OPERATOR'])) return;
     if (!confirm(`Interventie "${title}" sluiten? Dit kan alleen als er geen actieve ploeg meer gekoppeld is.`)) return;
 
-    const res = await fetch(`/api/interventions/${interventionId}/close-empty`, {
+    const res = await trackedFetch(`/api/interventions/${interventionId}/close-empty`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
     });
@@ -1336,7 +1454,7 @@ export default function EventDetail() {
     if (!hasRole(['ROOT', 'ADMIN'])) return;
     if (!confirm(`Weet je zeker dat je status "${name}" wilt verwijderen?`)) return;
 
-    let res = await fetch(`/api/statuses/${statusId}`, {
+    let res = await trackedFetch(`/api/statuses/${statusId}`, {
       method: 'DELETE',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ action: 'reject' })
@@ -1360,13 +1478,13 @@ export default function EventDetail() {
           const parsedId = Number(selectedId);
           if (!parsedId) return;
 
-          res = await fetch(`/api/statuses/${statusId}`, {
+          res = await trackedFetch(`/api/statuses/${statusId}`, {
             method: 'DELETE',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ action: 'reassign', reassign_to_status_id: parsedId })
           });
         } else if (choice === '2') {
-          res = await fetch(`/api/statuses/${statusId}`, {
+          res = await trackedFetch(`/api/statuses/${statusId}`, {
             method: 'DELETE',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ action: 'set_null' })
@@ -1401,7 +1519,7 @@ export default function EventDetail() {
 
   const handleSaveStatusEdit = async () => {
     if (!editingStatusId) return;
-    const res = await fetch(`/api/statuses/${editingStatusId}`, {
+    const res = await trackedFetch(`/api/statuses/${editingStatusId}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(editingStatus)
@@ -1424,19 +1542,24 @@ export default function EventDetail() {
     dataset: 'logs' | 'teams' | 'interventions' | 'all' = 'logs'
   ) => {
     const query = new URLSearchParams({ format: exportFormat, dataset }).toString();
-    const res = await fetch(`/api/events/${id}/export?${query}`);
-    if (!res.ok) {
-      const data = await res.json().catch(() => null);
-      alert(data?.error || 'Export mislukt');
-      return false;
-    }
-
     let blob: Blob;
-    if (exportFormat === 'json') {
-      const data = await res.json();
-      blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
-    } else {
-      blob = await res.blob();
+    try {
+      const res = await trackedFetch(`/api/events/${id}/export?${query}`, {}, 60_000);
+      if (!res.ok) {
+        const data = await res.json().catch(() => null);
+        alert(data?.error || 'Export mislukt');
+        return false;
+      }
+      if (exportFormat === 'json') {
+        const data = await res.json();
+        blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+      } else {
+        blob = await res.blob();
+      }
+    } catch (error) {
+      console.error(error);
+      alert('Export mislukt');
+      return false;
     }
 
     const url = URL.createObjectURL(blob);
@@ -1450,32 +1573,25 @@ export default function EventDetail() {
     return true;
   };
 
-  const handleDeleteEvent = async () => {
-    if (!hasRole(['ROOT', 'ADMIN'])) return;
-    const choice = prompt(
-      `Wat wil je doen met gekoppelde data van "${event?.name}"?\n` +
-      `1 = Eerst exporteren, daarna alles verwijderen\n` +
-      `2 = Alles direct verwijderen\n` +
-      `3 = Annuleren`,
-      '1'
-    );
-    if (choice === '3' || !choice) return;
-
-    if (choice === '1') {
-      const exported = await handleDownloadExport();
-      if (!exported) return;
-    } else if (choice !== '2') {
-      return;
+  const handleDeleteEvent = async (): Promise<string | null> => {
+    if (!event) return null;
+    if (exportBeforeDelete && !(await handleDownloadExport('json', 'all'))) {
+      return t('event.delete.exportFailed');
     }
 
-    const res = await fetch(`/api/events/${id}`, { method: 'DELETE' });
+    // De server controleert de naam ook zelf.
+    const res = await trackedFetch(`/api/events/${id}`, {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ confirm_name: event.name }),
+    });
     if (!res.ok) {
       const data = await res.json().catch(() => null);
-      alert(data?.error || 'Evenement verwijderen mislukt');
-      return;
+      return t(data?.error || 'Evenement verwijderen mislukt');
     }
 
     navigate(`/${languageCode}`);
+    return null;
   };
 
   const handleExport = async (format: 'csv' | 'excel') => {
@@ -1497,7 +1613,7 @@ export default function EventDetail() {
     if (!hasRole(['ROOT', 'ADMIN'])) return;
     setSavingEventInfo(true);
     try {
-      const res = await fetch(`/api/events/${id}`, {
+      const res = await trackedFetch(`/api/events/${id}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(eventForm),
@@ -1526,7 +1642,7 @@ export default function EventDetail() {
 
   const handleUpdateEventAnnouncement = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = await fetch(`/api/events/${id}/announcement`, {
+    const res = await trackedFetch(`/api/events/${id}/announcement`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(eventAnnouncement),
@@ -1543,12 +1659,53 @@ export default function EventDetail() {
 
   const dateLocale = languageCode === 'nl' ? nl : enUS;
 
+  const formatClock = (epochMs: number) =>
+    new Intl.DateTimeFormat(languageCode === 'nl' ? 'nl-BE' : 'en-US', {
+      hour: '2-digit', minute: '2-digit', second: '2-digit', timeZone: getConfiguredTimezone(),
+    }).format(new Date(epochMs));
+
+  const connectionBanner = <ConnectionBanner onRetry={refreshNow} formatTime={formatClock} />;
+
   if (loading) return <div className="p-8 text-center">{t('common.loading')}</div>;
-  if (!event) return <div className="p-8 text-center">{t('event.notFound')}</div>;
+  if (!event) {
+    return (
+      <div className="p-8 text-center">
+        {connectionProblem ? t('connection.waiting') : t('event.notFound')}
+        {connectionBanner}
+      </div>
+    );
+  }
 
   return (
-    <div className="max-w-6xl mx-auto p-4 md:p-8 overflow-x-hidden">
-      <header className="mb-8 flex flex-col md:flex-row md:items-end justify-between gap-4">
+    <div
+      className={isLive ? 'min-h-screen px-4 md:px-6 py-3 overflow-x-hidden' : 'max-w-6xl mx-auto p-4 md:p-8 overflow-x-hidden'}
+      style={isLive ? {
+        ...(night ? NIGHT_VARS : DAY_VARS),
+        colorScheme: night ? 'dark' : 'light',
+        backgroundColor: 'var(--app-bg)',
+        color: 'var(--app-text)',
+      } as React.CSSProperties : undefined}
+    >
+      {isLive && (
+        <header className="mb-1 flex flex-wrap items-center gap-x-4 gap-y-2">
+          {settings.logo_url && (
+            <img src={settings.logo_url} alt="" className="w-10 h-10 object-contain rounded-md bg-white p-0.5" referrerPolicy="no-referrer" />
+          )}
+          <div className="flex-1 min-w-40">
+            <h1 className="text-xl font-bold leading-tight">{event.name}</h1>
+            <Link to={`/${languageCode}`} className="text-sm text-slate-500 hover:underline">{t('common.backToOverview')}</Link>
+          </div>
+          <span className="text-2xl font-bold tabular-nums">{formatClock(durationNow)}</span>
+          <button
+            type="button"
+            onClick={() => setShowEventAnnouncement(true)}
+            className="min-h-11 flex items-center gap-2 px-4 rounded-lg border border-slate-200 bg-white text-slate-900 font-semibold"
+          >
+            <Megaphone className="w-4 h-4" aria-hidden="true" /> {t('event.announcement')}
+          </button>
+        </header>
+      )}
+      {!isLive && <header className="mb-8 flex flex-col md:flex-row md:items-end justify-between gap-4">
         <div className="flex-1">
           <Link to={`/${languageCode}`} className="text-sm text-slate-500 hover:text-slate-800 flex items-center gap-1 mb-2">
             <ChevronRight className="rotate-180 w-4 h-4" /> {t('common.backToOverview')}
@@ -1605,14 +1762,6 @@ export default function EventDetail() {
               <Download className="w-4 h-4" /> {t('event.exportExcel')}
             </button>
           )}
-          {hasRole(['ROOT', 'ADMIN']) && (
-            <button
-              onClick={handleDeleteEvent}
-              className="flex items-center justify-center gap-2 px-4 py-2 bg-red-600 text-white rounded-lg hover:bg-red-700 transition-colors text-sm font-medium w-full sm:w-auto"
-            >
-              <Trash2 className="w-4 h-4" /> {t('event.deleteEvent')}
-            </button>
-          )}
           <button 
             onClick={logout}
             className="flex items-center justify-center gap-2 px-4 py-2 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors text-sm font-medium text-slate-600 w-full sm:w-auto"
@@ -1620,9 +1769,9 @@ export default function EventDetail() {
             <LogOut className="w-4 h-4" /> {t('common.logout')}
           </button>
         </div>
-      </header>
+      </header>}
 
-      <nav className="flex border-b border-slate-200 mb-8 overflow-x-auto">
+      <nav className={`flex border-b border-slate-200 overflow-x-auto ${isLive ? 'mb-4' : 'mb-8'}`}>
         {EVENT_TABS
           .filter(tab => {
             if (isViewer) return tab.id === 'team_status';
@@ -1637,7 +1786,7 @@ export default function EventDetail() {
                 ? '' 
                 : 'border-transparent text-slate-500 hover:text-slate-700 hover:border-slate-300'
             }`}
-            style={activeTab === tab.id ? { borderColor: settings.primary_color, color: settings.primary_color } : {}}
+            style={activeTab === tab.id ? { borderColor: 'var(--app-primary)', color: 'var(--app-primary)' } : {}}
           >
             <tab.icon className="w-4 h-4" />
             {tab.label}
@@ -1646,6 +1795,21 @@ export default function EventDetail() {
       </nav>
 
       <main>
+        {isLive && id && (
+          <LiveBoard
+            eventId={id}
+            interventions={interventions}
+            teams={teams}
+            statuses={statuses}
+            now={durationNow}
+            night={night}
+            onToggleNight={toggleNight}
+            canTeamBeSent={canTeamBeAddedToIntervention}
+            formatTime={formatTime}
+            onRefresh={() => fetchData({ background: true })}
+          />
+        )}
+
         {activeTab === 'info' && !isViewer && (
           <div className="space-y-6">
             <h2 className="text-xl font-semibold">Evenement Informatie</h2>
@@ -1860,7 +2024,7 @@ export default function EventDetail() {
                           )}
                           {hasRole(['ROOT', 'ADMIN']) && (
                             <button
-                              onClick={() => handleDeleteIntervention(inter.id, inter.title)}
+                              onClick={() => setInterventionToDelete(inter)}
                               className="text-slate-300 hover:text-red-600 transition-colors"
                               title="Interventie verwijderen"
                             >
@@ -3419,11 +3583,68 @@ export default function EventDetail() {
                 </details>
               </section>
             )}
+
+            <section className="bg-white rounded-2xl border border-red-300 p-4 md:p-6">
+              <h3 className="text-lg font-semibold mb-1">{t('event.delete.zoneTitle')}</h3>
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <p className="text-sm text-slate-600">{t('event.delete.zoneText')}</p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setExportBeforeDelete(true);
+                    setShowDeleteEvent(true);
+                  }}
+                  className="min-h-11 px-4 py-2 rounded-lg border border-red-600 text-red-700 hover:bg-red-50 text-sm font-medium flex items-center justify-center gap-2 flex-shrink-0"
+                >
+                  <Trash2 className="w-4 h-4" /> {t('event.deleteEvent')}
+                </button>
+              </div>
+            </section>
           </div>
         )}
       </main>
 
+      {connectionBanner}
+
       {/* Modals */}
+      {showDeleteEvent && (
+        <ConfirmDeleteDialog
+          title={t('event.delete.title')}
+          confirmLabel={t('event.delete.confirm')}
+          requiredText={event.name}
+          onCancel={() => setShowDeleteEvent(false)}
+          onConfirm={handleDeleteEvent}
+        >
+          <p>{t('event.delete.body', { interventions: interventions.length, teams: teams.length })}</p>
+          {eventStats.openInterventions > 0 && (
+            <p className="font-semibold text-red-700">
+              {t('event.delete.openWarning', { count: eventStats.openInterventions })}
+            </p>
+          )}
+          <label className="flex items-start gap-2">
+            <input
+              type="checkbox"
+              checked={exportBeforeDelete}
+              onChange={(e) => setExportBeforeDelete(e.target.checked)}
+              className="mt-0.5 w-4 h-4"
+            />
+            <span>{t('event.delete.exportFirst')}</span>
+          </label>
+        </ConfirmDeleteDialog>
+      )}
+
+      {interventionToDelete && (
+        <ConfirmDeleteDialog
+          title={t('intervention.delete.title', { number: interventionToDelete.intervention_number ?? '-' })}
+          confirmLabel={t('common.delete')}
+          onCancel={() => setInterventionToDelete(null)}
+          onConfirm={() => handleDeleteIntervention(interventionToDelete.id)}
+        >
+          <p className="font-semibold text-slate-900">{interventionToDelete.title}</p>
+          <p>{t('intervention.delete.body')}</p>
+        </ConfirmDeleteDialog>
+      )}
+
       {showNewIntervention && (
         <div className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4 z-50">
           <motion.div 

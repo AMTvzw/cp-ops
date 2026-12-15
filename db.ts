@@ -293,9 +293,22 @@ export async function initDb() {
       table.string('location');
       table.text('description');
       table.timestamp('created_at').defaultTo(db.fn.now());
+      table.bigInteger('created_at_ms');
       table.timestamp('closed_at');
+      table.string('urgency', 2);
     });
   } else {
+    // Eigen tijdstip: created_at komt van de databaseklok, die in een andere tijdzone kan staan.
+    if (!await db.schema.hasColumn('interventions', 'created_at_ms')) {
+      await db.schema.table('interventions', (table) => {
+        table.bigInteger('created_at_ms');
+      });
+    }
+    if (!await db.schema.hasColumn('interventions', 'urgency')) {
+      await db.schema.table('interventions', (table) => {
+        table.string('urgency', 2);
+      });
+    }
     if (!await db.schema.hasColumn('interventions', 'intervention_number')) {
       await db.schema.table('interventions', (table) => {
         table.integer('intervention_number').unsigned();
@@ -368,6 +381,19 @@ export async function initDb() {
     });
   }
 
+  // Andere diensten die bij een interventie gevraagd zijn (politie, security, ...)
+  if (!await db.schema.hasTable('intervention_services')) {
+    await db.schema.createTable('intervention_services', (table) => {
+      table.increments('id').primary();
+      table.integer('intervention_id').unsigned().notNullable().references('id').inTable('interventions').onDelete('CASCADE');
+      table.string('service', 32).notNullable();
+      table.string('state', 16).notNullable();
+      table.bigInteger('requested_at_ms').notNullable();
+      table.bigInteger('on_scene_at_ms');
+      table.unique(['intervention_id', 'service']);
+    });
+  }
+
   // Intervention Messages Table
   if (!await db.schema.hasTable('intervention_messages')) {
     await db.schema.createTable('intervention_messages', (table) => {
@@ -377,6 +403,11 @@ export async function initDb() {
       table.string('actor_username');
       table.text('message').notNullable();
       table.timestamp('created_at').defaultTo(db.fn.now());
+      table.bigInteger('created_at_ms');
+    });
+  } else if (!await db.schema.hasColumn('intervention_messages', 'created_at_ms')) {
+    await db.schema.table('intervention_messages', (table) => {
+      table.bigInteger('created_at_ms');
     });
   }
 
@@ -391,8 +422,14 @@ export async function initDb() {
       table.integer('intervention_id').unsigned();
       table.text('message').notNullable();
       table.timestamp('created_at').defaultTo(db.fn.now());
+      table.bigInteger('created_at_ms');
     });
   } else {
+    if (!await db.schema.hasColumn('logs', 'created_at_ms')) {
+      await db.schema.table('logs', (table) => {
+        table.bigInteger('created_at_ms');
+      });
+    }
     if (!await db.schema.hasColumn('logs', 'actor_user_id')) {
       await db.schema.table('logs', (table) => {
         table.integer('actor_user_id').unsigned();

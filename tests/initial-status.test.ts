@@ -107,7 +107,7 @@ test('new intervention applies the selected initial status to linked teams', asy
   const tenMinutesAgo = new Date(Date.now() - 10 * 60 * 1000).toISOString();
   await dbModule.default('interventions')
     .where({ id: intervention.id })
-    .update({ created_at: tenMinutesAgo });
+    .update({ created_at: tenMinutesAgo, created_at_ms: Date.parse(tenMinutesAgo) });
   await dbModule.default('intervention_status_history')
     .where({ intervention_id: intervention.id })
     .update({ started_at: tenMinutesAgo });
@@ -143,4 +143,62 @@ test('new intervention applies the selected initial status to linked teams', asy
   assert(restartedTeam, 'expected restarted team to remain linked');
   assert.equal(Number(restartedTeam.status_id), Number(busyStatus.id));
   assert(restartedTeam.status_duration_seconds >= 0 && restartedTeam.status_duration_seconds <= 5);
+
+  // Interventie verwijderen geeft de ploegen vrij, behalve als ze elders nog bezig zijn.
+  const currentStatusOf = async (teamId: number) => {
+    const list = await (await request(`/api/events/${event.id}/teams`)).json() as Array<{ id: number; current_status_id: number }>;
+    return Number(list.find(row => Number(row.id) === Number(teamId))?.current_status_id);
+  };
+  const startStatus = statuses[0];
+  const secondBusyStatus = statuses.find(status => Number(status.is_busy) === 1 && status.id !== busyStatus.id);
+  assert(secondBusyStatus);
+  const newIntervention = async (title: string, teamIds: number[]) => {
+    const created = await request(`/api/events/${event.id}/interventions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title, location: '', description: '', status_id: busyStatus.id, team_ids: teamIds }),
+    });
+    assert.equal(created.status, 200);
+    return await created.json() as { id: number };
+  };
+
+  assert.equal(await currentStatusOf(team.id), Number(busyStatus.id));
+  const secondStatusBefore = await currentStatusOf(secondTeam.id);
+  response = await request(`/api/interventions/${intervention.id}`, { method: 'DELETE' });
+  assert.equal(response.status, 200);
+  assert.equal(await currentStatusOf(team.id), Number(startStatus.id));
+  assert.equal(await currentStatusOf(secondTeam.id), secondStatusBefore, 'available team keeps its status');
+
+  const kept = await newIntervention('Kept', [team.id]);
+  const removed = await newIntervention('Removed', [secondTeam.id]);
+  await dbModule.default('intervention_teams').insert({ intervention_id: kept.id, team_id: secondTeam.id, status_id: secondBusyStatus.id });
+  response = await request(`/api/interventions/${removed.id}`, { method: 'DELETE' });
+  assert.equal(response.status, 200);
+  assert.equal(await currentStatusOf(secondTeam.id), Number(secondBusyStatus.id), 'team stays busy on its other intervention');
+
+  // Een gesloten interventie verwijderen raakt de huidige status niet.
+  const closed = await newIntervention('Closed', []);
+  await dbModule.default('intervention_teams').insert({ intervention_id: closed.id, team_id: team.id, status_id: startStatus.id });
+  await dbModule.default('interventions').where({ id: closed.id }).update({ closed_at: new Date().toISOString() });
+  assert.equal((await request(`/api/interventions/${closed.id}`, { method: 'DELETE' })).status, 200);
+  assert.equal(await currentStatusOf(team.id), Number(busyStatus.id));
+
+  // Evenement verwijderen vraagt de exacte naam, ook rechtstreeks via de API.
+  for (const body of [undefined, JSON.stringify({ confirm_name: 'Verkeerde naam' }), JSON.stringify({ confirm_name: ['Initial status event'] })]) {
+    response = await request(`/api/events/${event.id}`, {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body,
+    });
+    assert.equal(response.status, 400);
+  }
+  assert.equal((await request(`/api/events/${event.id}`)).status, 200);
+
+  response = await request(`/api/events/${event.id}`, {
+    method: 'DELETE',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ confirm_name: 'Initial status event' }),
+  });
+  assert.equal(response.status, 200);
+  assert.equal((await request(`/api/events/${event.id}`)).status, 404);
 });
