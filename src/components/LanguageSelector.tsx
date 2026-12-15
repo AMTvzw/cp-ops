@@ -5,9 +5,11 @@ import { useUser } from '../contexts/UserContext';
 
 interface LanguageSelectorProps {
   className?: string;
+  /** Volledige taalnaam tonen in plaats van de code. */
+  showNames?: boolean;
 }
 
-export default function LanguageSelector({ className = '' }: LanguageSelectorProps) {
+export default function LanguageSelector({ className = '', showNames = false }: LanguageSelectorProps) {
   const { languages, languageCode, setLanguage, t } = useUser();
   const location = useLocation();
   const navigate = useNavigate();
@@ -44,11 +46,11 @@ export default function LanguageSelector({ className = '' }: LanguageSelectorPro
         disabled={saving}
         onChange={(e) => void handleLanguageChange(e.target.value)}
         aria-label={t('common.language')}
-        className="bg-transparent outline-none border-none text-xs pr-1 font-semibold tracking-wide"
+        className={`bg-transparent outline-none border-none pr-1 font-semibold ${showNames ? 'flex-1 min-w-0' : 'text-xs tracking-wide'}`}
       >
         {languages.map((language) => (
           <option key={language.code} value={language.code}>
-            {language.code.toUpperCase()}
+            {showNames ? language.name : language.code.toUpperCase()}
           </option>
         ))}
       </select>

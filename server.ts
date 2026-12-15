@@ -1318,15 +1318,44 @@ export async function createApp() {
           .select("e.*")
           .orderBy("e.date", "desc");
 
-    if (isAdminOrRoot) {
-      res.json(events);
+    const visibleEvents = isAdminOrRoot
+      ? events
+      : events.filter((event: any) => canRoleAccessEventOnDate(req.session?.role, event.date, event.end_date));
+
+    // Een viewer ziet enkel de eigen hulppost, dus geen totalen van het hele evenement.
+    if (req.session?.role === "VIEWER" || visibleEvents.length === 0) {
+      res.json(visibleEvents);
       return;
     }
 
-    const filteredEvents = events.filter((event: any) =>
-      canRoleAccessEventOnDate(req.session?.role, event.date, event.end_date)
-    );
-    res.json(filteredEvents);
+    const eventIds = visibleEvents.map((event: any) => event.id);
+    const [interventionRows, linkRows, teamRows] = await Promise.all([
+      db("interventions").whereIn("event_id", eventIds).select("id", "event_id", "closed_at"),
+      db("intervention_teams as it")
+        .join("interventions as i", "it.intervention_id", "i.id")
+        .whereIn("i.event_id", eventIds)
+        .whereNull("i.closed_at")
+        .select("it.intervention_id", "it.team_id"),
+      db("teams").whereIn("event_id", eventIds).select("id", "event_id", "is_deployed"),
+    ]);
+    const staffed = new Set(linkRows.map((row: any) => Number(row.intervention_id)));
+    const busyTeams = new Set(linkRows.map((row: any) => Number(row.team_id)));
+
+    res.json(visibleEvents.map((event: any) => {
+      const own = interventionRows.filter((row: any) => Number(row.event_id) === Number(event.id));
+      const open = own.filter((row: any) => !row.closed_at);
+      const teams = teamRows.filter((row: any) => Number(row.event_id) === Number(event.id));
+      return {
+        ...event,
+        counts: {
+          interventions: own.length,
+          open: open.length,
+          waiting: open.filter((row: any) => !staffed.has(Number(row.id))).length,
+          teams: teams.length,
+          free_teams: teams.filter((row: any) => Number(row.is_deployed) === 1 && !busyTeams.has(Number(row.id))).length,
+        },
+      };
+    }));
   });
 
   app.post("/api/events", requireRole(["ROOT", "ADMIN"]), async (req, res) => {

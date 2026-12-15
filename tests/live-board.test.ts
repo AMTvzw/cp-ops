@@ -103,6 +103,10 @@ test('live board: urgency, other services, release and timestamps', async (t) =>
   current = await one(id);
   assert.deepEqual(current.services.map((s: any) => [s.service, s.state]).sort(), [['police', 'on_scene'], ['security', 'requested']]);
 
+  // Aantallen op het startscherm.
+  const overview = (await root('GET', '/api/events')).data.find((e: any) => e.id === eventId);
+  assert.deepEqual(overview.counts, { interventions: 3, open: 1, waiting: 1, teams: 2, free_teams: 2 });
+
   // Operator zonder toegang tot dit evenement mag niets wijzigen; een viewer evenmin.
   for (const role of ['OPERATOR', 'VIEWER']) {
     assert.equal((await root('POST', '/api/users', { username: role, password: 'test-password-1', role })).status, 200);
@@ -132,4 +136,22 @@ test('live board: urgency, other services, release and timestamps', async (t) =>
   // Verwijderen neemt de diensten mee.
   assert.equal((await root('DELETE', `/api/interventions/${id}`)).status, 200);
   assert.equal((await db('intervention_services')).length, 0);
+});
+
+test('event phase and dates on the start screen', async () => {
+  const { eventDay, eventPhase, formatEventDates, todayKey } = await import('../src/utils/eventDates.ts');
+  const { nl } = await import('date-fns/locale');
+  const event = (date: string, end_date = '', open = 0) => ({ date, end_date, counts: { open } });
+  assert.equal(eventPhase(event('2026-12-15'), '2026-12-15'), 'current');
+  assert.equal(eventPhase(event('2026-12-14', '2026-12-16'), '2026-12-15'), 'current');
+  assert.equal(eventPhase(event('2026-12-16'), '2026-12-15'), 'planned');
+  assert.equal(eventPhase(event('2026-12-14'), '2026-12-15'), 'past');
+  assert.equal(eventPhase(event('2026-12-14', '', 2), '2026-12-15'), 'current', 'runs past midnight with open interventions');
+  assert.equal(eventPhase(event('2026-12-10', '', 2), '2026-12-15'), 'past');
+  assert.deepEqual(eventDay(event('2026-12-14', '2026-12-16'), '2026-12-15'), { day: 2, total: 3 });
+  assert.equal(eventDay(event('2026-12-15'), '2026-12-15'), null);
+  assert.equal(formatEventDates(event('2026-07-15', '2026-07-31'), nl, 'tot'), '15 tot 31 juli 2026');
+  assert.equal(formatEventDates(event('2026-06-30', '2026-07-02'), nl, 'tot'), '30 juni tot 2 juli 2026');
+  assert.equal(formatEventDates(event('2026-12-31', '2027-01-01'), nl, 'tot'), '31 december 2026 tot 1 januari 2027');
+  assert.equal(todayKey('Europe/Brussels', new Date('2026-12-14T23:30:00Z')), '2026-12-15');
 });
