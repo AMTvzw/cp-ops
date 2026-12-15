@@ -2884,7 +2884,13 @@ export async function createApp() {
           await trx("teams").where({ id: team.id }).update({ aid_post_id: aidPostValidation.aidPostId });
         }
 
-        const closeReason = await recalculateInterventionClosedState(trx, interventionId);
+        // Een beginstatus die geen eindstatus is (bv. radiofonisch op het terrein) geeft enkel de
+        // ploeg vrij. Zonder andere ploeg blijft de interventie open tot iemand ze zelf sluit.
+        const isFinal = Number(status.is_closed) === 1;
+        const remainingLink = await trx("intervention_teams").where({ intervention_id: interventionId }).first();
+        const closeReason = !isFinal && !remainingLink
+          ? null
+          : await recalculateInterventionClosedState(trx, interventionId);
 
         const destination = aidPostValidation.aidPostId
           ? await trx("aid_posts").where({ id: aidPostValidation.aidPostId }).first()

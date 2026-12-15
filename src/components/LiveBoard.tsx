@@ -41,6 +41,7 @@ export interface BoardIntervention {
   urgency?: Urgency | null;
   services?: Array<{ service: string; state: ServiceState; requested_at_ms: number; on_scene_at_ms: number | null }>;
   teams: BoardLinkedTeam[];
+  team_history?: unknown[];
 }
 
 interface Props {
@@ -224,6 +225,15 @@ export default function LiveBoard({
       }
     });
 
+  const closeIntervention = (i: BoardIntervention) => {
+    if (!window.confirm(t('board.closeConfirm', { number: numberOf(i), title: i.title }))) return;
+    void run(`close-${i.id}`, async () => {
+      if (await send('PATCH', `/api/interventions/${i.id}/close-empty`, {})) {
+        setNotice({ text: t('board.done.closed', { number: numberOf(i) }) });
+      }
+    });
+  };
+
   const createIntervention = (e: React.FormEvent) => {
     e.preventDefault();
     if (!form.title.trim()) return;
@@ -340,6 +350,21 @@ export default function LiveBoard({
     </button>
   );
 
+  const noTeamLabel = (i: BoardIntervention) => t((i.team_history?.length || 0) > 0 ? 'board.noTeamLeft' : 'board.noTeam');
+
+  const closeButton = (i: BoardIntervention, full = false) => (
+    <button
+      type="button"
+      disabled={busyKey === `close-${i.id}`}
+      onClick={() => closeIntervention(i)}
+      aria-label={t('board.closeOf', { number: numberOf(i) })}
+      className={`${btn} border ${full ? 'w-full' : ''}`}
+      style={secondary}
+    >
+      {t('board.close')}
+    </button>
+  );
+
   const sendButton = (i: BoardIntervention, full = false) => (
     <button
       type="button"
@@ -414,8 +439,11 @@ export default function LiveBoard({
                           <span style={muted}>{t('board.closedAt', { time: formatTime(i.closed_at) })}</span>
                         ) : i.teams.length === 0 ? (
                           <div className="flex items-center justify-between gap-3">
-                            <span className="font-bold">{t('board.noTeam')}</span>
-                            {sendButton(i)}
+                            <span className="font-bold">{noTeamLabel(i)}</span>
+                            <div className="flex gap-2">
+                              {closeButton(i)}
+                              {sendButton(i)}
+                            </div>
                           </div>
                         ) : (
                           <div className="flex flex-col gap-2">
@@ -471,7 +499,14 @@ export default function LiveBoard({
                 </div>
               ))}
               {(i.services?.length || 0) > 0 && <div className="flex flex-wrap gap-1.5">{serviceTags(i)}</div>}
-              {!i.closed_at && (i.teams.length === 0 ? sendButton(i, true) : requestButton(i, true))}
+              {!i.closed_at && i.teams.length === 0 && (
+                <>
+                  <span className="font-bold">{noTeamLabel(i)}</span>
+                  {sendButton(i, true)}
+                  {closeButton(i, true)}
+                </>
+              )}
+              {!i.closed_at && i.teams.length > 0 && requestButton(i, true)}
               {i.closed_at && <span className="text-sm" style={muted}>{t('board.closedAt', { time: formatTime(i.closed_at) })}</span>}
             </article>
           ))}

@@ -71,6 +71,24 @@ test('live board: urgency, other services, release and timestamps', async (t) =>
   assert.equal(current.teams.length, 0);
   assert.equal(current.closed_at, null);
 
+  // Radiofonisch op het terrein: ploeg vrij, interventie blijft open. Een eindstatus sluit ze wel.
+  const radio = statuses.find((s: any) => Number(s.is_start) === 1 && Number(s.is_closed) !== 1);
+  const final = statuses.find((s: any) => Number(s.is_closed) === 1);
+  const otherTeamId = (await root('POST', `/api/events/${eventId}/teams`, { name: 'Bravo', type: 'Terrein' })).data.id;
+  const field = (await root('POST', `/api/events/${eventId}/interventions`, { title: 'Terrein', status_id: busy.id, team_ids: [teamId, otherTeamId] })).data.id;
+  const setStatus = (team: number, status: any) => root('PATCH', `/api/interventions/${field}/teams/${team}`, { status_id: status.id });
+  assert.equal((await setStatus(teamId, radio)).status, 200);
+  assert.deepEqual((await one(field)).teams.map((x: any) => x.id), [otherTeamId]);
+  assert.equal((await setStatus(otherTeamId, radio)).status, 200);
+  assert.equal((await one(field)).teams.length, 0);
+  assert.equal((await one(field)).closed_at, null, 'stays open until someone closes it');
+  assert.equal((await root('PATCH', `/api/interventions/${field}`, { add_team_ids: [teamId], default_status_id: busy.id })).status, 200);
+  assert.equal((await setStatus(teamId, final)).status, 200);
+  assert((await one(field)).closed_at, 'final status still closes it');
+  const manual = (await root('POST', `/api/events/${eventId}/interventions`, { title: 'Manueel' })).data.id;
+  assert.equal((await root('PATCH', `/api/interventions/${manual}/close-empty`, {})).status, 200);
+  assert((await one(manual)).closed_at);
+
   // Andere diensten.
   const service = (name: string, state: unknown, as = root) => as('PUT', `/api/interventions/${id}/services/${name}`, { state });
   assert.equal((await service('police', 'requested')).status, 200);
