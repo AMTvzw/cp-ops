@@ -289,7 +289,7 @@ export default function LiveBoard({
         disabled={busyKey === `urgency-${i.id}`}
         onChange={(e) => void changeUrgency(i, e.target.value)}
         aria-label={t('board.urgency.of', { number: numberOf(i) })}
-        className="w-24 min-h-11 px-2 border rounded-lg font-bold"
+        className={`w-28 min-h-11 px-2 border rounded-lg ${i.urgency ? 'font-bold' : 'font-medium text-sm'}`}
         style={URGENCY_STYLE[i.urgency || 'none']}
       >
         {urgencyOptions}
@@ -537,7 +537,7 @@ export default function LiveBoard({
               </label>
             ))}
             <label className="flex flex-col gap-1.5 font-semibold">
-              {t('board.col.urgency')}
+              {t('board.form.urgency')}
               <select
                 value={form.urgency}
                 onChange={(e) => setForm((prev) => ({ ...prev, urgency: e.target.value }))}
