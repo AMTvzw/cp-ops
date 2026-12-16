@@ -84,6 +84,9 @@ export interface Intervention {
   services?: Array<{ service: string; state: ServiceState; requested_at_ms: number; on_scene_at_ms: number | null }>;
   teams: LinkedTeam[];
   team_history?: StatusStep[];
+  /** De laatste opmerkingen, nieuwste eerst; een viewer krijgt ze niet. */
+  notes?: InterventionMessage[];
+  note_count?: number;
 }
 
 export interface InterventionMessage {

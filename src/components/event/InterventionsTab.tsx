@@ -9,16 +9,17 @@ import type { TimelineLine } from '../../utils/timeline';
 import { formatElapsed, toMs } from '../../utils/time';
 import ConfirmDeleteDialog from '../ConfirmDeleteDialog';
 import { NewInterventionForm, RequestLists, TeamStatusSelect, UrgencySelect, useInterventionActions } from './interventionParts';
+import { NoteInput, NoteState } from './noteParts';
 import type { TabProps } from './types';
 import { btn, card, danger, field, input, label, line, muted, panel, primary, secondary, selected as selectedStyle, toggle, URGENCY_STYLE, waiting } from './ui';
 import { useActions } from './useActions';
 
 /** Lijst links, dossier rechts. Op een gsm is het één van de twee. */
-export default function InterventionsTab({ event, interventions, teams, statuses, aidPosts, now, formatTime, onRefresh }: TabProps) {
+export default function InterventionsTab({ event, interventions, teams, statuses, aidPosts, now, formatTime, onRefresh, notes }: TabProps) {
   const { t, hasRole } = useUser();
   const [params, setParams] = useSearchParams();
   const requests = useActions(onRefresh);
-  const { busyKey, run, send, notify, noticeBar } = requests;
+  const { isBusy, run, send, notify, noticeBar } = requests;
   const actions = useInterventionActions(requests, statuses);
 
   const chosen = interventions.find((i) => String(i.id) === params.get('i'));
@@ -28,7 +29,6 @@ export default function InterventionsTab({ event, interventions, teams, statuses
   const [editing, setEditing] = useState<{ title: string; location: string; description: string } | null>(null);
   const [requesting, setRequesting] = useState(false);
   const [deleting, setDeleting] = useState(false);
-  const [message, setMessage] = useState('');
   const [messages, setMessages] = useState<{ of: number; list: InterventionMessage[] }>({ of: 0, list: [] });
 
   const open = openInterventions(interventions);
@@ -41,7 +41,6 @@ export default function InterventionsTab({ event, interventions, teams, statuses
     setCreating(false);
     setEditing(null);
     setRequesting(false);
-    setMessage('');
     setParams(id ? { tab: 'interventions', i: String(id) } : { tab: 'interventions' });
   };
 
@@ -56,6 +55,12 @@ export default function InterventionsTab({ event, interventions, teams, statuses
       .catch(() => undefined);
     return () => { stale = true; };
   }, [currentId, interventions]);
+
+  /** De laatste komen al met de lijst mee: zo verdwijnt een nieuwe opmerking niet even tijdens het laden. */
+  const messagesOf = (i: Intervention) => {
+    const loaded = messages.of === i.id ? messages.list : [];
+    return [...(i.notes || []).filter((note) => !loaded.some((m) => m.id === note.id)), ...loaded];
+  };
 
   const filterButton = (value: boolean, text: string, count: number) => (
     <button
@@ -145,7 +150,7 @@ export default function InterventionsTab({ event, interventions, teams, statuses
           {i.description && <p className="whitespace-pre-wrap break-words" style={muted}>{i.description}</p>}
         </div>
         <div className="flex gap-2">
-          {!i.closed_at && <UrgencySelect intervention={i} actions={actions} busyKey={busyKey} />}
+          {!i.closed_at && <UrgencySelect intervention={i} actions={actions} isBusy={isBusy} />}
           <button
             type="button"
             onClick={() => setEditing(editing ? null : { title: i.title, location: i.location || '', description: i.description || '' })}
@@ -179,7 +184,7 @@ export default function InterventionsTab({ event, interventions, teams, statuses
             <textarea maxLength={2000} rows={2} value={editing.description} onChange={(e) => setEditing({ ...editing, description: e.target.value })} className={`${input} py-2`} style={field} />
           </label>
           <div className="sm:col-span-2 flex gap-2">
-            <button type="submit" disabled={busyKey === 'edit'} className={btn} style={primary}>{t('common.save')}</button>
+            <button type="submit" disabled={isBusy('edit')} className={btn} style={primary}>{t('common.save')}</button>
             <button type="button" onClick={() => setEditing(null)} className={btn} style={secondary}>{t('common.cancel')}</button>
           </div>
         </form>
@@ -212,14 +217,14 @@ export default function InterventionsTab({ event, interventions, teams, statuses
                     )}
                   </div>
                   {i.closed_at ? <span>{team.status_name}</span> : (
-                    <TeamStatusSelect intervention={i} team={team} statuses={statuses} actions={actions} busyKey={busyKey} />
+                    <TeamStatusSelect intervention={i} team={team} statuses={statuses} actions={actions} isBusy={isBusy} />
                   )}
                   {!i.closed_at && aidPosts.length > 1 && (
                     <label className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm font-semibold">
                       {t('dossier.aidPost')}
                       <select
                         value={String(team.aid_post_id ?? '')}
-                        disabled={busyKey === `post-${team.id}`}
+                        disabled={isBusy(`post-${team.id}`)}
                         onChange={(e) => void moveToAidPost(team.id, e.target.value)}
                         className="flex-1 min-w-40 min-h-11 px-2 border rounded-lg font-normal text-[15px]"
                         style={field}
@@ -239,41 +244,28 @@ export default function InterventionsTab({ event, interventions, teams, statuses
                 {t(requesting ? 'board.ready' : 'dossier.request')}
               </button>
               {i.teams.length === 0 && (
-                <button type="button" disabled={busyKey === `close-${i.id}`} onClick={() => actions.close(i)} className={btn} style={secondary}>{t('dossier.close')}</button>
+                <button type="button" disabled={isBusy(`close-${i.id}`)} onClick={() => actions.close(i)} className={btn} style={secondary}>{t('dossier.close')}</button>
               )}
             </div>
           )}
           {!i.closed_at && requesting && (
-            <RequestLists target={i} teams={teams} interventions={interventions} statuses={statuses} actions={actions} busyKey={busyKey} formatTime={formatTime} />
+            <RequestLists target={i} teams={teams} interventions={interventions} statuses={statuses} actions={actions} isBusy={isBusy} formatTime={formatTime} />
           )}
         </section>
 
         <section className="flex flex-col gap-3 min-w-0">
           <h3 className="text-lg font-bold">{t('timeline.title')}</h3>
-          <form
-            className="flex gap-2"
-            onSubmit={(e) => {
-              e.preventDefault();
-              const text = message.trim();
-              if (!text) return;
-              void run('message', async () => {
-                if (await send('POST', `/api/interventions/${i.id}/messages`, { message: text })) setMessage('');
-              });
-            }}
-          >
-            <input
-              value={message}
-              maxLength={2000}
-              onChange={(e) => setMessage(e.target.value)}
-              aria-label={t('timeline.placeholder')}
-              placeholder={t('timeline.placeholder')}
-              className={`${input} flex-1`}
-              style={field}
-            />
-            <button type="submit" disabled={busyKey === 'message'} className={btn} style={primary}>{t('timeline.add')}</button>
-          </form>
+          <NoteInput key={i.id} intervention={i} notes={notes} />
           <ol className="flex flex-col gap-2">
-            {buildTimeline(i, messages.of === i.id ? messages.list : []).map((entry) => (
+            {notes.pending(i.id).filter((note) => !messagesOf(i).some((m) => m.id === note.id)).map((note) => (
+              <li key={`pending-${note.key}`} className="flex items-baseline gap-3">
+                <time className="w-12 flex-none font-bold tabular-nums">{formatTime(note.at)}</time>
+                <span className="flex-1 min-w-0 break-words whitespace-pre-wrap px-3 py-2 rounded-lg font-semibold" style={selectedStyle}>
+                  {note.text}<NoteState note={note} notes={notes} />
+                </span>
+              </li>
+            ))}
+            {buildTimeline(i, messagesOf(i)).map((entry) => (
               <li key={entry.key} className="flex items-baseline gap-3">
                 <time className="w-12 flex-none font-bold tabular-nums">{formatTime(entry.at)}</time>
                 <span

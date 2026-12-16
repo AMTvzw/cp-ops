@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import { useUser } from '../../contexts/UserContext';
 import { trackedFetch, useConnectionState } from '../../utils/connection';
@@ -12,7 +12,9 @@ export const useActions = (onRefresh: () => Promise<void>) => {
   const { t } = useUser();
   const { problem } = useConnectionState();
   const [notice, setNotice] = useState<Notice | null>(null);
-  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const running = useRef(new Set<string>());
+  const [, rerender] = useState(0);
+  const isBusy = (key?: string) => (key === undefined ? running.current.size > 0 : running.current.has(key));
 
   useEffect(() => {
     if (!notice) return;
@@ -37,13 +39,16 @@ export const useActions = (onRefresh: () => Promise<void>) => {
     return data ?? {};
   };
 
+  /** Verschillende wijzigingen mogen tegelijk lopen; enkel dezelfde knop wacht op zichzelf. */
   const run = async (key: string, action: () => Promise<void>) => {
-    if (busyKey) return;
-    setBusyKey(key);
+    if (running.current.has(key)) return;
+    running.current.add(key);
+    rerender((n) => n + 1);
     try {
       await action();
     } finally {
-      setBusyKey(null);
+      running.current.delete(key);
+      rerender((n) => n + 1);
     }
   };
 
@@ -57,7 +62,8 @@ export const useActions = (onRefresh: () => Promise<void>) => {
       {notice.undo && (
         <button
           type="button"
-          disabled={busyKey !== null}
+          // Wacht op lopende wijzigingen: anders draai je de vorige terug in plaats van de laatste.
+          disabled={isBusy()}
           onClick={() => void run('undo', async () => {
             if (await notice.undo!()) setNotice({ text: t('board.undone') });
           })}
@@ -73,7 +79,7 @@ export const useActions = (onRefresh: () => Promise<void>) => {
     </div>
   );
 
-  return { busyKey, run, send, notify: setNotice, noticeBar };
+  return { isBusy, run, send, notify: setNotice, noticeBar };
 };
 
 export type Actions = ReturnType<typeof useActions>;

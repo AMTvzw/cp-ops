@@ -17,12 +17,14 @@ import StatisticsTab from './event/StatisticsTab';
 import TeamsTab from './event/TeamsTab';
 import ViewerBoard from './event/ViewerBoard';
 import type { TabProps } from './event/types';
+import { useNotes } from './event/useNotes';
 
 const TABS = ['live', 'interventions', 'teams', 'logs', 'statistics', 'event'] as const;
 type Tab = typeof TABS[number];
 /** Adressen van vóór de samenvoeging blijven werken, bijvoorbeeld uit een bladwijzer. */
 const OLD_TABS: Record<string, Tab> = { info: 'event', settings: 'event', team_status: 'teams' };
 
+const NO_INTERVENTIONS: Intervention[] = [];
 const REFRESH_MS = 15_000;
 const RETRY_MS = 5_000;
 
@@ -176,6 +178,8 @@ export default function EventDetail() {
     if (result?.response.ok) setAnnouncement(toAnnouncement(result.data));
   };
 
+  const notes = useNotes(data?.interventions || NO_INTERVENTIONS, refresh);
+
   const banner = <ConnectionBanner onRetry={poll} formatTime={formatClock} />;
   if (!data) {
     return (
@@ -186,7 +190,7 @@ export default function EventDetail() {
     );
   }
 
-  const tabProps: TabProps = { ...data, now, formatTime, onRefresh: refresh };
+  const tabProps: TabProps = { ...data, now, formatTime, onRefresh: refresh, notes };
   const waitingCount = openInterventions(data.interventions).filter((i) => i.teams.length === 0).length;
   const tabs = isViewer ? [] : TABS.map((key) => ({
     id: key,

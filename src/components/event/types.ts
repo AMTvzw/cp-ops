@@ -1,4 +1,5 @@
 import type { AidPost, EventInfo, Intervention, Status, Team, TeamType } from '../../types';
+import type { Notes } from './useNotes';
 
 /** Wat elk tabblad krijgt. */
 export interface TabProps {
@@ -11,4 +12,5 @@ export interface TabProps {
   now: number;
   formatTime: (value: string | number | Date) => string;
   onRefresh: () => Promise<void>;
+  notes: Notes;
 }

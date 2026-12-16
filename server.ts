@@ -80,6 +80,21 @@ const requiredText = (value: unknown, maxLength = 255): string | null => {
   return trimmed && trimmed.length <= maxLength ? trimmed : null;
 };
 
+/** Het live bord toont enkel de laatste opmerkingen; de rest staat in het dossier. */
+const NOTES_ON_BOARD = 2;
+
+/** Verdeelt rijen over hun interventie en bewaart de volgorde. */
+const byIntervention = (rows: any[]) => {
+  const groups = new Map<number, any[]>();
+  for (const row of rows) {
+    const id = Number(row.intervention_id);
+    const group = groups.get(id);
+    if (group) group.push(row);
+    else groups.set(id, [row]);
+  }
+  return (id: unknown) => groups.get(Number(id)) || [];
+};
+
 /** Excel en LibreOffice voeren cellen die zo beginnen uit als formule. */
 const withoutFormula = (value: string) => (/^[=+\-@\t\r]/.test(value) ? `'${value}` : value);
 
@@ -2346,9 +2361,6 @@ export async function createApp() {
     if (isViewer) interventionsQuery.andWhere(withTeamOfAidPost(viewerAidPostId));
     const interventions = await interventionsQuery;
     const interventionIds = interventions.map((inter: any) => inter.id);
-    const serviceRows = interventionIds.length > 0
-      ? await db("intervention_services").whereIn("intervention_id", interventionIds).orderBy("requested_at_ms", "asc")
-      : [];
     // Oude rijen zonder eigen tijdstip: de eerste status is dan de betrouwbaarste ondergrens.
     const firstStatusRows = interventionIds.length > 0
       ? await db("intervention_status_history")
@@ -2361,7 +2373,50 @@ export async function createApp() {
       firstStatusRows.map((row: any) => [Number(row.intervention_id), Number(row.first_ms) || 0]),
     );
     
-    const interventionsWithTeams = await Promise.all(interventions.map(async inter => {
+    const teamsQuery = db("teams as t")
+      .join("intervention_teams as it", "t.id", "it.team_id")
+      .leftJoin("statuses as s", "it.status_id", "s.id")
+      .select("t.*", "it.intervention_id", "it.status_id", "s.name as status_name", "s.color as status_color", "s.is_closed as status_is_closed")
+      .whereIn("it.intervention_id", interventionIds)
+      .orderBy("t.id", "asc");
+    if (isViewer) teamsQuery.andWhere("t.aid_post_id", viewerAidPostId);
+    const historyQuery = db("intervention_status_history as h")
+      .join("teams as t", "h.team_id", "t.id")
+      .leftJoin("statuses as s", "h.status_id", "s.id")
+      .whereIn("h.intervention_id", interventionIds)
+      .select(
+        "h.id",
+        "h.intervention_id",
+        "h.team_id",
+        "t.name as team_name",
+        "t.type as team_type",
+        "h.status_id",
+        "s.name as status_name",
+        "s.color as status_color",
+        "h.started_at",
+        "h.ended_at",
+        "h.started_at_ms",
+        "h.ended_at_ms",
+      )
+      .orderBy("h.started_at", "asc")
+      .orderBy("h.id", "asc");
+    if (isViewer) historyQuery.andWhere("t.aid_post_id", viewerAidPostId);
+    // Alles in één keer en niet per interventie: het live bord vraagt deze lijst heel vaak op.
+    const [activeHistory, linkedTeams, statusHistory, notesOf, servicesOf] = (await Promise.all([
+      db("intervention_status_history")
+        .whereIn("intervention_id", interventionIds)
+        .whereNull("ended_at")
+        .select("intervention_id", "team_id", "started_at", "started_at_ms"),
+      teamsQuery,
+      historyQuery,
+      isViewer ? [] : db("intervention_messages")
+        .whereIn("intervention_id", interventionIds)
+        .orderBy("id", "desc")
+        .select("id", "intervention_id", "actor_username", "message", "created_at", "created_at_ms"),
+      db("intervention_services").whereIn("intervention_id", interventionIds).orderBy("requested_at_ms", "asc"),
+    ])).map(byIntervention);
+
+    const interventionsWithTeams = interventions.map((inter: any) => {
       const storedMs = Number(inter.created_at_ms);
       const firstMs = firstStatusMs.get(Number(inter.id)) || Infinity;
       const fallbackMs = Math.min(timestampMs(inter.created_at) || Infinity, firstMs);
@@ -2369,21 +2424,9 @@ export async function createApp() {
       const closedAt = inter.closed_at ? timestampMs(inter.closed_at) : now;
       const open_seconds = Math.max(0, Math.floor((closedAt - openedAt) / 1000));
 
-      const activeHistory = await db("intervention_status_history")
-        .where({ intervention_id: inter.id })
-        .whereNull("ended_at")
-        .select("team_id", "started_at", "started_at_ms");
-      const activeByTeam = new Map(activeHistory.map(h => [Number(h.team_id), h]));
+      const activeByTeam = new Map(activeHistory(inter.id).map((h: any) => [Number(h.team_id), h]));
 
-      const teamsQuery = db("teams as t")
-        .join("intervention_teams as it", "t.id", "it.team_id")
-        .leftJoin("statuses as s", "it.status_id", "s.id")
-        .select("t.*", "it.status_id", "s.name as status_name", "s.color as status_color", "s.is_closed as status_is_closed")
-        .where("it.intervention_id", inter.id);
-      if (isViewer) teamsQuery.andWhere("t.aid_post_id", viewerAidPostId);
-      const teams = await teamsQuery;
-
-      const teamsWithDuration = teams.map(team => {
+      const teamsWithDuration = linkedTeams(inter.id).map(({ intervention_id: _, ...team }: any) => {
         const activeStatus = activeByTeam.get(Number(team.id)) || null;
         const statusStartedAt = activeStatus?.started_at || null;
         const statusStartedAtMs = activeStatus ? (Number(activeStatus.started_at_ms) || timestampMs(activeStatus.started_at)) : null;
@@ -2397,27 +2440,7 @@ export async function createApp() {
         };
       });
 
-      const historyQuery = db("intervention_status_history as h")
-        .join("teams as t", "h.team_id", "t.id")
-        .leftJoin("statuses as s", "h.status_id", "s.id")
-        .where("h.intervention_id", inter.id)
-        .select(
-          "h.id",
-          "h.team_id",
-          "t.name as team_name",
-          "t.type as team_type",
-          "h.status_id",
-          "s.name as status_name",
-          "s.color as status_color",
-          "h.started_at",
-          "h.ended_at",
-          "h.started_at_ms",
-          "h.ended_at_ms",
-        )
-        .orderBy("h.started_at", "asc")
-        .orderBy("h.id", "asc");
-      if (isViewer) historyQuery.andWhere("t.aid_post_id", viewerAidPostId);
-      const team_history = (await historyQuery).map((entry: any) => {
+      const team_history = statusHistory(inter.id).map(({ intervention_id: _, ...entry }: any) => {
         const from = Number(entry.started_at_ms) || timestampMs(entry.started_at);
         const to = entry.ended_at ? (Number(entry.ended_at_ms) || timestampMs(entry.ended_at)) : now;
         return {
@@ -2433,18 +2456,24 @@ export async function createApp() {
       }
       const status_durations = [...durationByStatus].map(([status_name, total_seconds]) => ({ status_name, total_seconds }));
 
-      const services = serviceRows
-        .filter((row: any) => Number(row.intervention_id) === Number(inter.id))
-        .map((row: any) => ({
-          service: row.service,
-          state: row.state,
-          requested_at_ms: Number(row.requested_at_ms),
-          on_scene_at_ms: row.on_scene_at_ms ? Number(row.on_scene_at_ms) : null,
-        }));
+      const notes = isViewer ? {} : {
+        notes: notesOf(inter.id).slice(0, NOTES_ON_BOARD).map((row: any) => {
+          const { id, message, actor_username, created_at } = withCreatedAt(row);
+          return { id, message, actor_username, created_at };
+        }),
+        note_count: notesOf(inter.id).length,
+      };
 
-      return { ...inter, created_at: new Date(openedAt).toISOString(), services, open_seconds, open_seconds_calculated_at: new Date(now).toISOString(), status_durations, team_history, teams: teamsWithDuration };
-    }));
-    
+      const services = servicesOf(inter.id).map((row: any) => ({
+        service: row.service,
+        state: row.state,
+        requested_at_ms: Number(row.requested_at_ms),
+        on_scene_at_ms: row.on_scene_at_ms ? Number(row.on_scene_at_ms) : null,
+      }));
+
+      return { ...inter, created_at: new Date(openedAt).toISOString(), services, ...notes, open_seconds, open_seconds_calculated_at: new Date(now).toISOString(), status_durations, team_history, teams: teamsWithDuration };
+    });
+
     res.json(interventionsWithTeams);
   });
 
@@ -3223,6 +3252,16 @@ export async function createApp() {
     const intervention = await db("interventions").where({ id: req.params.id }).first();
     if (!intervention) return res.status(404).json({ error: "Interventie niet gevonden" });
     if (!await ensureEventAccess(req, res, intervention.event_id)) return;
+
+    // Viel het antwoord op een eerdere poging weg, dan kan die toch bewaard zijn: niet dubbel noteren.
+    const retrySince = req.body?.retry_since_ms;
+    if (typeof retrySince === "number" && retrySince >= 0) {
+      const candidates = await db("intervention_messages")
+        .where({ intervention_id: intervention.id, actor_user_id: req.session.userId })
+        .andWhere("created_at_ms", ">=", Date.now() - Math.min(retrySince, 24 * 60 * 60 * 1000) - 2000);
+      const saved = candidates.find((row: any) => row.message === message);
+      if (saved) return res.json({ id: saved.id });
+    }
 
     const [id] = await db("intervention_messages").insert({
       intervention_id: req.params.id,

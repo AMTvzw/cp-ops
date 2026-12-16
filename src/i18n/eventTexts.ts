@@ -34,8 +34,15 @@ const texts: Record<string, [string, string]> = {
   'dossier.close': ['Close intervention', 'Interventie sluiten'],
   'dossier.delete': ['Delete intervention', 'Interventie verwijderen'],
 
+  'note.of': ['Note for {number}', 'Opmerking bij {number}'],
+  'note.placeholder': ['Type a note, Enter saves', 'Opmerking typen, Enter bewaart'],
+  'note.saving': ['Saving…', 'Wordt bewaard…'],
+  'note.failed': ['Not saved', 'Niet bewaard'],
+  'note.retry': ['Try again', 'Opnieuw'],
+  'note.discard': ['Discard', 'Wissen'],
+  'note.all': ['All {count} notes', 'Alle {count} opmerkingen'],
+
   'timeline.title': ['Course of events', 'Verloop'],
-  'timeline.placeholder': ['Note something about this intervention', 'Noteer iets bij deze interventie'],
   'timeline.add': ['Add note', 'Noteren'],
   'timeline.created': ['Intervention created', 'Interventie aangemaakt'],
   'timeline.closed': ['Intervention closed', 'Interventie gesloten'],

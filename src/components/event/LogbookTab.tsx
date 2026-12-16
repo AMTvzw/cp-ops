@@ -80,7 +80,7 @@ export default function LogbookTab({ event, interventions, teams, onRefresh }: T
       .catch(() => undefined);
   }, [event.id]);
 
-  const { busyKey, run, send, noticeBar } = useActions(async () => {
+  const { isBusy, run, send, noticeBar } = useActions(async () => {
     const result = await load().catch(() => null);
     if (result) {
       setLines(result.lines);
@@ -149,7 +149,7 @@ export default function LogbookTab({ event, interventions, teams, onRefresh }: T
             {linkOptions}
           </select>
         </label>
-        <button type="submit" disabled={busyKey === 'note'} className={btn} style={primary}>{t('timeline.add')}</button>
+        <button type="submit" disabled={isBusy('note')} className={btn} style={primary}>{t('timeline.add')}</button>
       </form>
 
       <div className="flex flex-wrap items-center gap-2">

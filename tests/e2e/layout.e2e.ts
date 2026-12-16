@@ -13,6 +13,7 @@ test('elk scherm past, is leesbaar en toegankelijk', async (t) => {
   await app.root.ok('PATCH', `/api/interventions/${closed}/teams/${s.bravo}`, { status_id: s.status.atPost });
   await app.root.ok('POST', `/api/interventions/${closed}/messages`, { message: 'Bericht' });
   for (const [service, state] of [['police', 'requested'], ['ems112', 'on_scene']]) await app.root.ok('PUT', `/api/interventions/${closed - 1}/services/${service}`, { state });
+  for (const message of ['Kort', `${LONG}. `.repeat(4), 'Nog een']) await app.root.ok('POST', `/api/interventions/${closed - 1}/messages`, { message });
   await s.intervention('Wacht nog');
   await app.root.ok('POST', `/api/teams/${s.alfa}/members`, { name: 'Testpersoon met een lange naam', role: 'Ploegleider' });
   await app.root.ok('PATCH', `/api/teams/${s.bravo}`, { is_deployed: false });

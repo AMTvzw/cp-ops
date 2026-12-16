@@ -69,7 +69,7 @@ test('werken in de commandopost', async (t) => {
     await nav('Interventies');
     const file = page.getByRole('article', { name: 'Dossier van #2' });
     await file.waitFor();
-    await file.getByLabel('Noteer iets bij deze interventie').fill('Kind is gerust');
+    await file.getByLabel('Opmerking bij #2').fill('Kind is gerust');
     await file.getByRole('button', { name: 'Noteren' }).click();
     await file.getByText('Kind is gerust').waitFor();
     await file.getByRole('button', { name: 'Bewerken' }).click();
@@ -91,11 +91,11 @@ test('werken in de commandopost', async (t) => {
   await t.test('half getypte tekst overleeft een verversing', async () => {
     await page.getByLabel('Zoek op nummer, titel, plaats of ploeg').fill('');
     await page.getByRole('button', { name: 'Open (1)' }).click();
-    await page.getByLabel('Noteer iets bij deze interventie').fill('Nog bezig met typ');
+    await page.getByLabel('Opmerking bij #2').fill('Nog bezig met typ');
     const refreshed = page.waitForResponse((r) => r.url().endsWith('/interventions'));
     await refreshNow(page);
     await refreshed;
-    assert.equal(await page.getByLabel('Noteer iets bij deze interventie').inputValue(), 'Nog bezig met typ');
+    assert.equal(await page.getByLabel('Opmerking bij #2').inputValue(), 'Nog bezig met typ');
   });
 
   await t.test('ploegen: status, leden en gegevens op één plek', async () => {

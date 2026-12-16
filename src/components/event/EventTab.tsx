@@ -102,7 +102,7 @@ function UnsavedBar({ busy, onUndo }: { busy: boolean; onUndo: () => void }) {
 
 function InfoForm({ event, onRefresh }: TabProps) {
   const { t } = useUser();
-  const { busyKey, run, send, notify, noticeBar } = useActions(onRefresh);
+  const { isBusy, run, send, notify, noticeBar } = useActions(onRefresh);
   // Enkel wat je zelf wijzigt: zo overschrijft een verversing niets en blijft de rest actueel.
   const [changes, setChanges] = useState<Partial<ReturnType<typeof formOf>>>({});
   const saved = formOf(event);
@@ -140,7 +140,7 @@ function InfoForm({ event, onRefresh }: TabProps) {
       <label className={label}>{t('dashboard.form.description')}
         <textarea rows={5} value={form.description} onChange={(e) => setChanges({ ...changes, description: e.target.value })} className={`${input} py-2`} style={field} />
       </label>
-      {dirty && <UnsavedBar busy={busyKey !== null} onUndo={() => setChanges({})} />}
+      {dirty && <UnsavedBar busy={isBusy()} onUndo={() => setChanges({})} />}
       {noticeBar}
     </form>
   );
@@ -172,7 +172,7 @@ function AccessForm({ event, aidPosts, onRefresh }: TabProps) {
     load().catch(() => setFailed(true));
   }, [event.id]);
 
-  const { busyKey, run, send, notify, noticeBar } = useActions(onRefresh);
+  const { isBusy, run, send, notify, noticeBar } = useActions(onRefresh);
   if (failed) return <p role="alert" style={{ color: danger.color }}>{t('event.access.failed')}</p>;
   if (!rows) return <p role="status" style={muted}>{t('common.loading')}</p>;
   if (rows.length === 0) return <p style={muted}>{t('event.access.none')}</p>;
@@ -229,7 +229,7 @@ function AccessForm({ event, aidPosts, onRefresh }: TabProps) {
           </li>
         ))}
       </ul>
-      {JSON.stringify(rows) !== saved && <UnsavedBar busy={busyKey !== null} onUndo={() => setRows(JSON.parse(saved))} />}
+      {JSON.stringify(rows) !== saved && <UnsavedBar busy={isBusy()} onUndo={() => setRows(JSON.parse(saved))} />}
       {noticeBar}
     </form>
   );
@@ -256,7 +256,7 @@ function ReplaceBox({ name, options, busy, onReplace, onCancel }: {
 
 function TeamTypes({ event, teamTypes, onRefresh }: TabProps) {
   const { t } = useUser();
-  const { busyKey, run, send, noticeBar } = useActions(onRefresh);
+  const { isBusy, run, send, noticeBar } = useActions(onRefresh);
   const [names, setNames] = useState<Record<number, string>>({});
   const [added, setAdded] = useState('');
   const [replacing, setReplacing] = useState<{ id: number; name: string } | null>(null);
@@ -277,7 +277,7 @@ function TeamTypes({ event, teamTypes, onRefresh }: TabProps) {
           key={replacing.id}
           name={replacing.name}
           options={teamTypes.filter((type) => type.id !== replacing.id)}
-          busy={busyKey !== null}
+          busy={isBusy()}
           onReplace={(id) => void remove(replacing, { action: 'reassign', reassign_to_type_id: id })}
           onCancel={() => setReplacing(null)}
         />
@@ -300,8 +300,8 @@ function TeamTypes({ event, teamTypes, onRefresh }: TabProps) {
               >
                 <input value={name} maxLength={255} onChange={(e) => setNames({ ...names, [type.id]: e.target.value })} aria-label={t('event.nameOf', { name: type.name })} className={`${input} flex-1`} style={field} />
                 {changed
-                  ? <button type="submit" disabled={busyKey !== null || !name.trim()} className={btn} style={primary}>{t('common.save')}</button>
-                  : <button type="button" disabled={busyKey !== null} onClick={() => void remove(type)} aria-label={t('event.deleteOf', { name: type.name })} className={btn} style={secondary}>{t('common.delete')}</button>}
+                  ? <button type="submit" disabled={isBusy() || !name.trim()} className={btn} style={primary}>{t('common.save')}</button>
+                  : <button type="button" disabled={isBusy()} onClick={() => void remove(type)} aria-label={t('event.deleteOf', { name: type.name })} className={btn} style={secondary}>{t('common.delete')}</button>}
               </form>
             </li>
           );
@@ -318,7 +318,7 @@ function TeamTypes({ event, teamTypes, onRefresh }: TabProps) {
         }}
       >
         <input value={added} maxLength={255} onChange={(e) => setAdded(e.target.value)} aria-label={t('event.types.new')} placeholder={t('event.types.new')} className={`${input} flex-1`} style={field} />
-        <button type="submit" disabled={busyKey !== null} className={btn} style={primary}>{t('event.add')}</button>
+        <button type="submit" disabled={isBusy()} className={btn} style={primary}>{t('event.add')}</button>
       </form>
       {noticeBar}
     </div>
@@ -334,7 +334,7 @@ const statusBody = (d: StatusDraft) => ({ name: d.name.trim(), color: d.color, i
 
 function Statuses({ event, statuses, onRefresh }: TabProps) {
   const { t } = useUser();
-  const { busyKey, run, send, notify, noticeBar } = useActions(onRefresh);
+  const { isBusy, run, send, notify, noticeBar } = useActions(onRefresh);
   const [drafts, setDrafts] = useState<Record<string, StatusDraft>>({});
   const [replacing, setReplacing] = useState<{ id: number; name: string } | null>(null);
 
@@ -389,7 +389,7 @@ function Statuses({ event, statuses, onRefresh }: TabProps) {
           </label>
         </td>
         <td className={td} style={line}>
-          <button type="button" disabled={busyKey !== null} onClick={onDelete} aria-label={t('event.deleteOf', { name })} className={btn} style={secondary}>{t('common.delete')}</button>
+          <button type="button" disabled={isBusy()} onClick={onDelete} aria-label={t('event.deleteOf', { name })} className={btn} style={secondary}>{t('common.delete')}</button>
         </td>
       </tr>
     );
@@ -402,7 +402,7 @@ function Statuses({ event, statuses, onRefresh }: TabProps) {
           key={replacing.id}
           name={replacing.name}
           options={statuses.filter((status) => status.id !== replacing.id)}
-          busy={busyKey !== null}
+          busy={isBusy()}
           onReplace={(id) => void remove(replacing, { action: 'reassign', reassign_to_status_id: id })}
           onCancel={() => setReplacing(null)}
         />
@@ -427,7 +427,7 @@ function Statuses({ event, statuses, onRefresh }: TabProps) {
           {t('event.statuses.new')}
         </button>
       )}
-      {(changed.length > 0 || added) && <UnsavedBar busy={busyKey !== null} onUndo={() => setDrafts({})} />}
+      {(changed.length > 0 || added) && <UnsavedBar busy={isBusy()} onUndo={() => setDrafts({})} />}
       {noticeBar}
     </form>
   );

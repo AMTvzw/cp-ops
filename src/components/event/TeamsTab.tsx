@@ -25,7 +25,7 @@ const draftOf = (team: Team): TeamDraft => ({
 export default function TeamsTab({ event, interventions, teams, statuses, teamTypes, aidPosts, now, onRefresh }: TabProps) {
   const { t, hasRole } = useUser();
   const requests = useActions(onRefresh);
-  const { busyKey, run, send, notify, noticeBar } = requests;
+  const { isBusy, run, send, notify, noticeBar } = requests;
   const actions = useInterventionActions(requests, statuses);
   const [filter, setFilter] = useState<Filter>('deployed');
   const [editingId, setEditingId] = useState<number | null>(null);
@@ -72,11 +72,11 @@ export default function TeamsTab({ event, interventions, teams, statuses, teamTy
   });
 
   const statusCell = (row: TeamRow) => row.task && row.link ? (
-    <TeamStatusSelect intervention={row.task} team={row.link} statuses={statuses} actions={actions} busyKey={busyKey} />
+    <TeamStatusSelect intervention={row.task} team={row.link} statuses={statuses} actions={actions} isBusy={isBusy} />
   ) : (
     <select
       value={String(row.statusId ?? '')}
-      disabled={row.state === 'off' || busyKey === `status-${row.team.id}`}
+      disabled={row.state === 'off' || isBusy(`status-${row.team.id}`)}
       onChange={(e) => void setFreeStatus(row, Number(e.target.value))}
       aria-label={t('board.statusOf', { team: row.team.name })}
       className="w-full min-w-0 min-h-11 px-2 border rounded-lg font-semibold text-[15px] disabled:opacity-60"
@@ -251,7 +251,7 @@ export default function TeamsTab({ event, interventions, teams, statuses, teamTy
               {t('teams.isDeployed')}
             </label>
             {teamFields(draft, setDraft)}
-            {dirty && <button type="submit" disabled={busyKey === 'team'} className={btn} style={primary}>{t('common.save')}</button>}
+            {dirty && <button type="submit" disabled={isBusy('team')} className={btn} style={primary}>{t('common.save')}</button>}
           </form>
 
           <section className="flex flex-col gap-2">
@@ -262,7 +262,7 @@ export default function TeamsTab({ event, interventions, teams, statuses, teamTy
                   <span className="min-w-0 break-words">{m.role ? `${m.name} (${m.role})` : m.name}</span>
                   <button
                     type="button"
-                    disabled={busyKey !== null}
+                    disabled={isBusy()}
                     onClick={() => void run(`member-${m.id}`, async () => {
                       if (await send('DELETE', `/api/members/${m.id}`)) {
                         notify({
@@ -292,7 +292,7 @@ export default function TeamsTab({ event, interventions, teams, statuses, teamTy
             >
               <input value={member.name} maxLength={255} onChange={(e) => setMember({ ...member, name: e.target.value })} aria-label={t('teams.memberName')} placeholder={t('common.name')} className={input} style={field} />
               <input value={member.role} maxLength={255} onChange={(e) => setMember({ ...member, role: e.target.value })} aria-label={t('teams.memberRole')} placeholder={t('common.role')} className={input} style={field} />
-              <button type="submit" disabled={busyKey === 'member'} className={`${btn} col-span-2`} style={secondary}>{t('teams.addMember')}</button>
+              <button type="submit" disabled={isBusy('member')} className={`${btn} col-span-2`} style={secondary}>{t('teams.addMember')}</button>
             </form>
           </section>
           {hasRole(['ROOT', 'ADMIN']) && (
@@ -316,7 +316,7 @@ export default function TeamsTab({ event, interventions, teams, statuses, teamTy
             {teamFields(newTeam, setNewTeam, true)}
             <div className="flex gap-3 pt-2">
               <button type="button" onClick={() => setNewTeam(null)} className={`${btn} flex-1`} style={secondary}>{t('common.cancel')}</button>
-              <button type="submit" disabled={busyKey !== null} className={`${btn} flex-1`} style={primary}>{t('common.create')}</button>
+              <button type="submit" disabled={isBusy()} className={`${btn} flex-1`} style={primary}>{t('common.create')}</button>
             </div>
           </form>
         </Modal>
@@ -342,7 +342,7 @@ export default function TeamsTab({ event, interventions, teams, statuses, teamTy
             ))}
             <div className="flex gap-3 pt-2">
               <button type="button" onClick={() => setPost(null)} className={`${btn} flex-1`} style={secondary}>{t('common.cancel')}</button>
-              <button type="submit" disabled={busyKey !== null} className={`${btn} flex-1`} style={primary}>{t('common.save')}</button>
+              <button type="submit" disabled={isBusy()} className={`${btn} flex-1`} style={primary}>{t('common.save')}</button>
             </div>
           </form>
         </Modal>

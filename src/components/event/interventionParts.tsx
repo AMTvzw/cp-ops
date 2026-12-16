@@ -97,13 +97,13 @@ const UrgencyOptions = () => {
   );
 };
 
-export function UrgencySelect({ intervention: i, actions, busyKey }: { intervention: Intervention; actions: InterventionActions; busyKey: string | null }) {
+export function UrgencySelect({ intervention: i, actions, isBusy }: { intervention: Intervention; actions: InterventionActions; isBusy: Actions['isBusy'] }) {
   const { t } = useUser();
   if (i.closed_at) return <span className="font-bold">{i.urgency || '-'}</span>;
   return (
     <select
       value={i.urgency || ''}
-      disabled={busyKey === `urgency-${i.id}`}
+      disabled={isBusy(`urgency-${i.id}`)}
       onChange={(e) => void actions.changeUrgency(i, e.target.value)}
       aria-label={t('board.urgency.of', { number: numberOf(i) })}
       className={`w-28 min-h-11 px-2 border rounded-lg ${i.urgency ? 'font-bold' : 'font-medium text-sm'}`}
@@ -114,14 +114,14 @@ export function UrgencySelect({ intervention: i, actions, busyKey }: { intervent
   );
 }
 
-export function TeamStatusSelect({ intervention: i, team, statuses, actions, busyKey }: {
-  intervention: Intervention; team: LinkedTeam; statuses: Status[]; actions: InterventionActions; busyKey: string | null;
+export function TeamStatusSelect({ intervention: i, team, statuses, actions, isBusy }: {
+  intervention: Intervention; team: LinkedTeam; statuses: Status[]; actions: InterventionActions; isBusy: Actions['isBusy'];
 }) {
   const { t } = useUser();
   return (
     <select
       value={String(team.status_id ?? '')}
-      disabled={busyKey === `team-${i.id}-${team.id}`}
+      disabled={isBusy(`team-${i.id}-${team.id}`)}
       onChange={(e) => void actions.changeStatus(i, team, e.target.value)}
       aria-label={t('board.statusOf', { team: team.name })}
       className="w-full min-w-0 min-h-11 px-2 border rounded-lg font-semibold text-[15px]"
@@ -140,9 +140,9 @@ export function TeamStatusSelect({ intervention: i, team, statuses, actions, bus
 }
 
 /** Een ploeg sturen of een andere dienst bijvragen. */
-export function RequestLists({ target, teams, interventions, statuses, actions, busyKey, formatTime }: {
+export function RequestLists({ target, teams, interventions, statuses, actions, isBusy, formatTime }: {
   target: Intervention; teams: Team[]; interventions: Intervention[]; statuses: Status[];
-  actions: InterventionActions; busyKey: string | null; formatTime: (value: number) => string;
+  actions: InterventionActions; isBusy: Actions['isBusy']; formatTime: (value: number) => string;
 }) {
   const { t } = useUser();
   const sendable = teams.filter((team) => canTeamBeSent(team, target, interventions, statuses));
@@ -155,7 +155,7 @@ export function RequestLists({ target, teams, interventions, statuses, actions, 
             <TeamLine key={team.id} team={team}>
               <button
                 type="button"
-                disabled={busyKey !== null}
+                disabled={isBusy(`send-${team.id}`)}
                 onClick={() => void actions.sendTeam(target, team)}
                 aria-label={`${t('board.send')} ${team.name}`}
                 className={btn}
@@ -178,7 +178,7 @@ export function RequestLists({ target, teams, interventions, statuses, actions, 
           const action = (text: string, state: ServiceState | null, style: React.CSSProperties) => (
             <button
               type="button"
-              disabled={busyKey !== null}
+              disabled={isBusy(`service-${target.id}-${service}`)}
               onClick={() => void actions.changeService(target, service, state)}
               aria-label={`${name}: ${text}`}
               className={`${btn} px-3`}
@@ -220,7 +220,7 @@ export function TeamLine({ team, children }: { key?: React.Key; team: Team; chil
   );
 }
 
-export function NewInterventionForm({ eventId, actions: { run, send, busyKey }, onCreated, onCancel }: {
+export function NewInterventionForm({ eventId, actions: { run, send, isBusy }, onCreated, onCancel }: {
   eventId: number; actions: Actions; onCreated: (id: number) => void; onCancel: () => void;
 }) {
   const { t } = useUser();
@@ -256,7 +256,7 @@ export function NewInterventionForm({ eventId, actions: { run, send, busyKey }, 
           <UrgencyOptions />
         </select>
       </label>
-      <button type="submit" disabled={busyKey === 'create'} className={btn} style={primary}>{t('board.form.submit')}</button>
+      <button type="submit" disabled={isBusy('create')} className={btn} style={primary}>{t('board.form.submit')}</button>
       <button type="button" onClick={onCancel} className={btn} style={secondary}>{t('common.cancel')}</button>
     </form>
   );

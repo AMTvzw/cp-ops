@@ -7,6 +7,7 @@ import { closedInterventions, numberOf, openInterventions } from '../utils/inter
 import { teamRows } from '../utils/teamRows';
 import { formatElapsed, toMs } from '../utils/time';
 import { NewInterventionForm, RequestLists, TeamLine, TeamStatusSelect, UrgencySelect, useInterventionActions } from './event/interventionParts';
+import { LatestNotes, NoteInput } from './event/noteParts';
 import type { TabProps } from './event/types';
 import { btn, card, field, line, muted, primary, secondary, toggle, waiting } from './event/ui';
 import { useActions } from './event/useActions';
@@ -15,14 +16,14 @@ type Filter = 'open' | 'waiting' | 'services' | 'closed';
 type Panel = { mode: 'teams' } | { mode: 'new' } | { mode: 'request'; interventionId: number };
 
 export default function LiveBoard({
-  event, interventions, teams, statuses, now, night, onToggleNight, formatTime, onRefresh,
+  event, interventions, teams, statuses, now, night, onToggleNight, formatTime, onRefresh, notes,
 }: TabProps & { night: boolean; onToggleNight: () => void }) {
   const { t } = useUser();
   const [filter, setFilter] = useState<Filter>('open');
   const [panel, setPanel] = useState<Panel>({ mode: 'teams' });
   const panelRef = useRef<HTMLElement>(null);
   const requests = useActions(onRefresh);
-  const { busyKey, noticeBar } = requests;
+  const { isBusy, noticeBar } = requests;
   const actions = useInterventionActions(requests, statuses);
 
   const open = openInterventions(interventions);
@@ -32,7 +33,16 @@ export default function LiveBoard({
     services: open.filter((i) => (i.services?.length || 0) > 0),
     closed: closedInterventions(interventions),
   };
-  const rows = lists[filter];
+  const rows = [...lists[filter]];
+  // Waar je nog aan het typen bent, blijft staan, ook als een collega de interventie intussen sluit.
+  const shown = useRef<{ filter: Filter; ids: number[] }>({ filter, ids: [] });
+  if (shown.current.filter === filter) {
+    shown.current.ids.forEach((id, index) => {
+      const kept = !rows.some((i) => i.id === id) && notes.hasUnsaved(id) && interventions.find((i) => i.id === id);
+      if (kept) rows.splice(index, 0, kept);
+    });
+  }
+  shown.current = { filter, ids: rows.map((i) => i.id) };
   const board = teamRows(teams, interventions);
   const freeTeams = board.filter((row) => row.state === 'free');
   const busyTeams = board.filter((row) => row.state === 'busy');
@@ -61,9 +71,9 @@ export default function LiveBoard({
   const title = (i: Intervention) => (
     <Link to={`?tab=interventions&i=${i.id}`} title={t('dossier.open')} className="hover:underline underline-offset-2">{numberOf(i)} {i.title}</Link>
   );
-  const urgencyCell = (i: Intervention) => <UrgencySelect intervention={i} actions={actions} busyKey={busyKey} />;
+  const urgencyCell = (i: Intervention) => <UrgencySelect intervention={i} actions={actions} isBusy={isBusy} />;
   const statusSelect = (i: Intervention, team: Intervention['teams'][number]) => (
-    <TeamStatusSelect intervention={i} team={team} statuses={statuses} actions={actions} busyKey={busyKey} />
+    <TeamStatusSelect intervention={i} team={team} statuses={statuses} actions={actions} isBusy={isBusy} />
   );
 
   const serviceTags = (i: Intervention) => i.services?.map((s) => {
@@ -96,12 +106,16 @@ export default function LiveBoard({
     </button>
   );
 
+  const latestNotes = (i: Intervention) => <LatestNotes intervention={i} notes={notes} now={now} formatTime={formatTime} />;
+  const canType = (i: Intervention) => !i.closed_at || notes.hasUnsaved(i.id);
+  const hasNotes = (i: Intervention) => (i.notes?.length || 0) + notes.pending(i.id).length > 0;
+
   const noTeamLabel = (i: Intervention) => t((i.team_history?.length || 0) > 0 ? 'board.noTeamLeft' : 'board.noTeam');
 
   const closeButton = (i: Intervention, full = false) => (
     <button
       type="button"
-      disabled={busyKey === `close-${i.id}`}
+      disabled={isBusy(`close-${i.id}`)}
       onClick={() => actions.close(i)}
       aria-label={t('board.closeOf', { number: numberOf(i) })}
       className={`${btn} ${full ? 'w-full' : ''}`}
@@ -158,10 +172,14 @@ export default function LiveBoard({
               <tbody>
                 {rows.map((i) => {
                   const cell = { ...line, ...waitingStyle(i) };
-                  const td = 'px-3 py-2.5 align-top border-b';
+                  const withNotes = canType(i) || hasNotes(i);
+                  const tdBase = 'px-3 py-2.5 align-top';
+                  // De opmerkingen horen bij de rij erboven: de lijn komt pas daaronder.
+                  const td = `${tdBase} ${withNotes ? '' : 'border-b'}`;
                   return (
-                    <tr key={i.id}>
-                      <td className={td} style={cell}>{urgencyCell(i)}</td>
+                    <React.Fragment key={i.id}>
+                    <tr>
+                      <td rowSpan={withNotes ? 2 : 1} className={`${tdBase} border-b`} style={cell}>{urgencyCell(i)}</td>
                       <th scope="row" className={`${td} font-normal w-[20%]`} style={cell}>
                         <div className="text-[17px] font-bold break-words">{title(i)}</div>
                         {i.description && <div className="text-sm break-words" style={muted}>{i.description}</div>}
@@ -202,6 +220,17 @@ export default function LiveBoard({
                         </div>
                       </td>
                     </tr>
+                    {withNotes && (
+                      <tr>
+                        <td colSpan={5} className="px-3 pb-3 align-top border-b" style={cell}>
+                          <div className="flex items-start gap-4">
+                            {canType(i) && <NoteInput key={i.id} intervention={i} notes={notes} className="w-[45%] flex-none" />}
+                            <div className="flex-1 min-w-0 self-center">{latestNotes(i)}</div>
+                          </div>
+                        </td>
+                      </tr>
+                    )}
+                    </React.Fragment>
                   );
                 })}
               </tbody>
@@ -221,6 +250,8 @@ export default function LiveBoard({
                 <div className="font-semibold">{i.location || t('board.noLocation')}</div>
                 {i.description && <div className="text-sm break-words" style={muted}>{i.description}</div>}
               </div>
+              {latestNotes(i)}
+              {canType(i) && <NoteInput key={i.id} intervention={i} notes={notes} />}
               {!i.closed_at && i.teams.map((team) => (
                 <div key={team.id} className="border-t pt-3 flex flex-col gap-1.5" style={line}>
                   <div className="flex justify-between gap-2">
@@ -268,7 +299,7 @@ export default function LiveBoard({
         {panel.mode === 'request' && target && (
           <>
             <h2 className="text-xl font-bold break-words">{t('board.requestFor', { number: numberOf(target) })} {target.title}</h2>
-            <RequestLists target={target} teams={teams} interventions={interventions} statuses={statuses} actions={actions} busyKey={busyKey} formatTime={formatTime} />
+            <RequestLists target={target} teams={teams} interventions={interventions} statuses={statuses} actions={actions} isBusy={isBusy} formatTime={formatTime} />
             <button type="button" onClick={() => setPanel({ mode: 'teams' })} className={btn} style={secondary}>{t('board.ready')}</button>
           </>
         )}
