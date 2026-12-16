@@ -5,7 +5,7 @@ import fs from "fs/promises";
 import { fileURLToPath } from "url";
 import bcrypt from "bcryptjs";
 import session from "express-session";
-import db, { initDb } from "./db";
+import db, { initDb, toDbTime } from "./db";
 import { KnexSessionStore } from "./sessionStore";
 
 const defaultTeamTypes = ["Terrein", "Interventie", "DGH", "NDPA", "Dienstleiding"];
@@ -72,6 +72,16 @@ const parseUrgency = (value: unknown): string | null | undefined | false => {
   if (value === null || value === "") return null;
   return typeof value === "string" && URGENCIES.has(value) ? value : false;
 };
+
+/** Geknipte tekst, of null als ze leeg, te lang of geen tekst is. */
+const requiredText = (value: unknown, maxLength = 255): string | null => {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed && trimmed.length <= maxLength ? trimmed : null;
+};
+
+/** Excel en LibreOffice voeren cellen die zo beginnen uit als formule. */
+const withoutFormula = (value: string) => (/^[=+\-@\t\r]/.test(value) ? `'${value}` : value);
 
 const durationSecondsFromEpoch = (fromMs: number | null, toMs: number, maxSeconds?: number | null) => {
   if (!fromMs || !Number.isFinite(fromMs)) return null;
@@ -235,8 +245,12 @@ declare module 'express-session' {
     username: string;
     role: string;
     language_code: string;
+    /** Laatste stuk van de wachtwoordhash: een nieuw wachtwoord maakt andere sessies ongeldig. */
+    password_mark: string;
   }
 }
+
+const passwordMark = (hash: string) => hash.slice(-12);
 
 export async function createApp() {
   const isProduction = process.env.NODE_ENV === "production";
@@ -285,6 +299,16 @@ export async function createApp() {
   }
 
   const app = express();
+  // Express 4 vangt fouten in async routes niet op: zonder dit blijft het verzoek hangen en
+  // stopt Node de hele server. Elke route geeft haar fout nu door aan de foutafhandeling onderaan.
+  for (const method of ["get", "post", "put", "patch", "delete"] as const) {
+    const register = (app as any)[method].bind(app);
+    (app as any)[method] = (route: unknown, ...handlers: any[]) =>
+      register(route, ...handlers.map((handler) => (req: any, res: any, next: any) => {
+        const result = handler(req, res, next);
+        if (typeof result?.catch === "function") result.catch(next);
+      }));
+  }
   app.use(express.json({ limit: "10mb" }));
   app.disable("x-powered-by");
   
@@ -483,6 +507,24 @@ export async function createApp() {
     return next();
   });
 
+  // De sessie onthoudt wie je bent, de database bepaalt wat je mag. Zo geldt een andere rol,
+  // een nieuw wachtwoord of een verwijderde gebruiker meteen en niet pas na opnieuw aanmelden.
+  app.use("/api", async (req: any, _res, next) => {
+    if (!req.session?.userId) return next();
+    try {
+      const user = await db("users").where({ id: req.session.userId }).select("username", "password", "role").first();
+      const mark = req.session.password_mark;
+      if (!user || (mark && mark !== passwordMark(user.password))) {
+        return req.session.regenerate(next);
+      }
+      if (req.session.role !== user.role) req.session.role = user.role;
+      if (req.session.username !== user.username) req.session.username = user.username;
+      return next();
+    } catch (error) {
+      return next(error);
+    }
+  });
+
   // Auth Middleware
   const requireAuth = (req: any, res: any, next: any) => {
     if (!req.session.userId) {
@@ -553,6 +595,17 @@ export async function createApp() {
     return toPositiveInt(row?.aid_post_id);
   };
 
+  /** Interventies waar een ploeg van deze hulppost bij hoort of hoorde. */
+  const withTeamOfAidPost = (aidPostId: number | null) => (query: any) => {
+    if (!aidPostId) return query.whereRaw("1 = 0");
+    for (const table of ["intervention_teams", "intervention_status_history"]) {
+      query.orWhereIn("interventions.id", db(`${table} as x`)
+        .join("teams as xt", "x.team_id", "xt.id")
+        .where("xt.aid_post_id", aidPostId)
+        .select("x.intervention_id"));
+    }
+  };
+
   const validateAidPostForEvent = async (
     eventId: number | string,
     rawAidPostId: unknown,
@@ -592,18 +645,18 @@ export async function createApp() {
       .select("s.is_closed");
 
     const allClosed = allTeams.length > 0 && allTeams.every((t: any) => Number(t.is_closed) === 1);
-    const nowIso = new Date().toISOString();
     const nowMs = Date.now();
+    const nowDb = toDbTime(nowMs);
 
     if (allTeams.length === 0 && !intervention.closed_at) {
       await trx("interventions")
         .where({ id: interventionId })
-        .update({ closed_at: nowIso });
+        .update({ closed_at: nowDb });
 
       await trx("intervention_status_history")
         .where({ intervention_id: interventionId })
         .whereNull("ended_at")
-        .update({ ended_at: nowIso, ended_at_ms: nowMs });
+        .update({ ended_at: nowDb, ended_at_ms: nowMs });
       return "closed_no_active_teams";
     }
 
@@ -612,12 +665,12 @@ export async function createApp() {
     if (allClosed && !intervention.closed_at) {
       await trx("interventions")
         .where({ id: interventionId })
-        .update({ closed_at: nowIso });
+        .update({ closed_at: nowDb });
 
       await trx("intervention_status_history")
         .where({ intervention_id: interventionId })
         .whereNull("ended_at")
-        .update({ ended_at: nowIso, ended_at_ms: nowMs });
+        .update({ ended_at: nowDb, ended_at_ms: nowMs });
       return "closed_all_teams";
     }
 
@@ -642,7 +695,7 @@ export async function createApp() {
           intervention_id: interventionId,
           team_id: r.team_id,
           status_id: r.status_id || null,
-          started_at: nowIso,
+          started_at: nowDb,
           started_at_ms: nowMs,
           ended_at: null,
           ended_at_ms: null,
@@ -663,8 +716,8 @@ export async function createApp() {
     teamId: number | string,
     statusId: number | string | null,
   ) => {
-    const nowIso = new Date().toISOString();
     const nowMs = Date.now();
+    const nowDb = toDbTime(nowMs);
     const existing = await executor("team_current_statuses")
       .where({ team_id: teamId })
       .first();
@@ -675,7 +728,7 @@ export async function createApp() {
         .update({
           event_id: eventId,
           status_id: statusId || null,
-          updated_at: nowIso,
+          updated_at: nowDb,
           updated_at_ms: nowMs,
         });
       return;
@@ -685,7 +738,7 @@ export async function createApp() {
       team_id: teamId,
       event_id: eventId,
       status_id: statusId || null,
-      updated_at: nowIso,
+      updated_at: nowDb,
       updated_at_ms: nowMs,
     });
   };
@@ -865,8 +918,8 @@ export async function createApp() {
   };
 
   const csvEscape = (value: unknown) => {
-    const str = value == null ? "" : String(value);
-    if (/[",\n]/.test(str)) {
+    const str = value == null ? "" : withoutFormula(String(value));
+    if (/[",\r\n]/.test(str)) {
       return `"${str.replace(/"/g, '""')}"`;
     }
     return str;
@@ -891,7 +944,7 @@ export async function createApp() {
 
     const head = headers.map((h) => `<th>${escapeHtml(h)}</th>`).join("");
     const body = rows
-      .map((row) => `<tr>${headers.map((h) => `<td>${escapeHtml(row[h])}</td>`).join("")}</tr>`)
+      .map((row) => `<tr>${headers.map((h) => `<td>${escapeHtml(row[h] == null ? "" : withoutFormula(String(row[h])))}</td>`).join("")}</tr>`)
       .join("");
 
     return `<!DOCTYPE html>
@@ -923,6 +976,11 @@ export async function createApp() {
       const user = await db("users").where({ username: normalizedUsername }).first();
       
       if (user && await bcrypt.compare(password, user.password)) {
+        // Nieuwe sessie-id: een id van vóór het aanmelden is daarna waardeloos.
+        await new Promise<void>((resolve, reject) => {
+          req.session.regenerate((error) => (error ? reject(error) : resolve()));
+        });
+        req.session.password_mark = passwordMark(user.password);
         req.session.userId = user.id;
         req.session.username = user.username;
         req.session.role = user.role;
@@ -1017,6 +1075,7 @@ export async function createApp() {
 
     const hashedPassword = await bcrypt.hash(new_password, 10);
     await db("users").where({ id: req.session.userId }).update({ password: hashedPassword });
+    req.session.password_mark = passwordMark(hashedPassword);
     res.json({ success: true });
   });
 
@@ -1115,6 +1174,7 @@ export async function createApp() {
         return res.status(400).json({ error: "Wachtwoord moet minstens 6 tekens bevatten" });
       }
       updatePayload.password = await bcrypt.hash(password, 10);
+      if (Number(req.session.userId) === targetId) req.session.password_mark = passwordMark(updatePayload.password);
     }
 
     if (typeof req.body?.language_code !== "undefined") {
@@ -1162,6 +1222,10 @@ export async function createApp() {
         return res.status(403).json({ error: "Admin mag nooit een ROOT-gebruiker verwijderen" });
       }
       
+      if (targetUser.role === "ROOT" && !await db("users").where({ role: "ROOT" }).whereNot({ id: targetUser.id }).first()) {
+        return res.status(400).json({ error: "Minstens 1 ROOT-gebruiker is verplicht" });
+      }
+
       await db("users").where({ id: req.params.id }).del();
       res.json({ success: true });
     } catch (error) {
@@ -1211,6 +1275,21 @@ export async function createApp() {
     await db("app_languages").where({ code }).update(updatePayload);
     const updated = await db("app_languages").where({ code }).first();
     res.json(updated);
+  });
+
+  // Vóór de route met :code, anders wordt "extract-literals" als taalcode gelezen.
+  app.get("/api/admin/translations/extract-literals", requireRole(["ROOT", "ADMIN"]), async (_req, res) => {
+    try {
+      const literals = await collectUiLiteralCandidates();
+      const keys = literals.map((value) => ({
+        key: `literal:${value}`,
+        base: value,
+      }));
+      res.json({ count: keys.length, keys });
+    } catch (error) {
+      console.error("Failed to extract ui literals:", error);
+      res.status(500).json({ error: "Failed to extract UI literals" });
+    }
   });
 
   app.get("/api/admin/translations/:code", requireRole(["ROOT", "ADMIN"]), async (req, res) => {
@@ -1273,20 +1352,6 @@ export async function createApp() {
     });
 
     res.json({ success: true, updated: entries.length });
-  });
-
-  app.get("/api/admin/translations/extract-literals", requireRole(["ROOT", "ADMIN"]), async (_req, res) => {
-    try {
-      const literals = await collectUiLiteralCandidates();
-      const keys = literals.map((value) => ({
-        key: `literal:${value}`,
-        base: value,
-      }));
-      res.json({ count: keys.length, keys });
-    } catch (error) {
-      console.error("Failed to extract ui literals:", error);
-      res.status(500).json({ error: "Failed to extract UI literals" });
-    }
   });
 
   // Announcements
@@ -1359,7 +1424,11 @@ export async function createApp() {
   });
 
   app.post("/api/events", requireRole(["ROOT", "ADMIN"]), async (req, res) => {
-    const { name, date, end_date, location, organizer, contact_info, description } = req.body;
+    const { end_date, location, organizer, contact_info, description } = req.body;
+    const name = requiredText(req.body?.name);
+    const date = requiredText(req.body?.date, 10);
+    if (!name) return res.status(400).json({ error: "Naam is verplicht" });
+    if (!date) return res.status(400).json({ error: "Startdatum is verplicht" });
     try {
       const [eventId] = await db("events").insert({ 
         name, date, end_date, location, organizer, contact_info, description 
@@ -1691,7 +1760,9 @@ export async function createApp() {
   app.post("/api/events/:id/statuses", requireRole(["ROOT", "ADMIN"]), async (req, res) => {
     if (!await ensureEventAccess(req, res, req.params.id)) return;
     try {
-      const { name, color, is_closed, is_start, is_busy } = req.body || {};
+      const { color, is_closed, is_start, is_busy } = req.body || {};
+      const name = requiredText(req.body?.name);
+      if (!name) return res.status(400).json({ error: "Naam is verplicht" });
       const isClosed = is_closed ? 1 : 0;
       const isStart = is_start ? 1 : 0;
       const isBusy = is_busy ? 1 : 0;
@@ -1777,10 +1848,11 @@ export async function createApp() {
 
       const { action, reassign_to_status_id } = req.body || {};
 
-      const linkedCount = await db("intervention_teams")
-        .where({ status_id: req.params.id })
-        .count<{ count: number }>("status_id as count")
-        .first();
+      // Overal waar de status nog gebruikt wordt, ook in het verloop van afgelopen interventies:
+      // anders weigert MySQL het verwijderen of raakt het verloop zijn namen kwijt.
+      const usedIn = ["intervention_teams", "intervention_status_history", "team_current_statuses"];
+      const uses = await Promise.all(usedIn.map((table) => db(table).where({ status_id: req.params.id }).first("status_id")));
+      const isUsed = uses.some(Boolean);
 
       const totalStatuses = await db("statuses")
         .where({ event_id: status.event_id })
@@ -1802,15 +1874,18 @@ export async function createApp() {
       }
 
       await db.transaction(async trx => {
-        const linkedInterventions = await trx("intervention_teams")
-          .distinct("intervention_id")
-          .where({ status_id: req.params.id });
+        const linkedInterventions = await trx("intervention_teams as it")
+          .join("interventions as i", "it.intervention_id", "i.id")
+          .where("it.status_id", req.params.id)
+          .whereNull("i.closed_at")
+          .distinct("it.intervention_id");
+        const replaceWith = async (statusId: number | null) => {
+          for (const table of usedIn) await trx(table).where({ status_id: req.params.id }).update({ status_id: statusId });
+        };
 
-        if ((Number(linkedCount?.count) || 0) > 0) {
+        if (isUsed) {
           if (action === "set_null") {
-            await trx("intervention_teams")
-              .where({ status_id: req.params.id })
-              .update({ status_id: null });
+            await replaceWith(null);
           } else if (action === "reassign") {
             const targetStatus = await trx("statuses")
               .where({ id: reassign_to_status_id, event_id: status.event_id })
@@ -1820,9 +1895,7 @@ export async function createApp() {
               throw new Error("INVALID_REASSIGN_STATUS");
             }
 
-            await trx("intervention_teams")
-              .where({ status_id: req.params.id })
-              .update({ status_id: targetStatus.id });
+            await replaceWith(Number(targetStatus.id));
           } else {
             throw new Error("LINKED_STATUS_REQUIRES_ACTION");
           }
@@ -1839,7 +1912,7 @@ export async function createApp() {
     } catch (error) {
       if (error instanceof Error && error.message === "LINKED_STATUS_REQUIRES_ACTION") {
         return res.status(400).json({
-          error: "Status is in gebruik bij interventies",
+          error: "Status is in gebruik",
           code: "STATUS_LINKED",
           options: ["set_null", "reassign"]
         });
@@ -2079,7 +2152,10 @@ export async function createApp() {
 
   app.post("/api/events/:id/teams", requireRole(["ROOT", "ADMIN", "OPERATOR"]), async (req, res) => {
     if (!await ensureEventAccess(req, res, req.params.id)) return;
-    const { name, type, aid_post_id } = req.body || {};
+    const { type, aid_post_id } = req.body || {};
+    const name = requiredText(req.body?.name);
+    if (!name) return res.status(400).json({ error: "Naam is verplicht" });
+    if (typeof type !== "string") return res.status(400).json({ error: "Onbekende teamsoort voor dit evenement" });
     try {
       const typeExists = await db("team_types")
         .where({ event_id: req.params.id, name: type })
@@ -2220,7 +2296,9 @@ export async function createApp() {
   });
 
   app.post("/api/teams/:id/members", requireRole(["ROOT", "ADMIN", "OPERATOR"]), async (req, res) => {
-    const { name, role } = req.body;
+    const name = requiredText(req.body?.name);
+    const role = requiredText(req.body?.role) || "";
+    if (!name) return res.status(400).json({ error: "Naam is verplicht" });
     try {
       const team = await db("teams").where({ id: req.params.id }).first();
       if (!team) return res.status(404).json({ error: "Ploeg niet gevonden" });
@@ -2260,9 +2338,13 @@ export async function createApp() {
     if (!await ensureEventAccess(req, res, req.params.id)) return;
     const now = Date.now();
     const viewerAidPostId = await getViewerAidPostIdForEvent(req, req.params.id);
-    const interventions = await db("interventions")
+    const isViewer = req.session?.role === "VIEWER";
+    const interventionsQuery = db("interventions")
       .where("event_id", req.params.id)
       .orderBy("created_at", "asc");
+    // Een interventie bevat info over een slachtoffer: een viewer krijgt enkel die van de eigen ploegen.
+    if (isViewer) interventionsQuery.andWhere(withTeamOfAidPost(viewerAidPostId));
+    const interventions = await interventionsQuery;
     const interventionIds = interventions.map((inter: any) => inter.id);
     const serviceRows = interventionIds.length > 0
       ? await db("intervention_services").whereIn("intervention_id", interventionIds).orderBy("requested_at_ms", "asc")
@@ -2298,13 +2380,7 @@ export async function createApp() {
         .leftJoin("statuses as s", "it.status_id", "s.id")
         .select("t.*", "it.status_id", "s.name as status_name", "s.color as status_color", "s.is_closed as status_is_closed")
         .where("it.intervention_id", inter.id);
-      if (req.session?.role === "VIEWER") {
-        if (viewerAidPostId) {
-          teamsQuery.andWhere("t.aid_post_id", viewerAidPostId);
-        } else {
-          teamsQuery.whereRaw("1 = 0");
-        }
-      }
+      if (isViewer) teamsQuery.andWhere("t.aid_post_id", viewerAidPostId);
       const teams = await teamsQuery;
 
       const teamsWithDuration = teams.map(team => {
@@ -2320,25 +2396,6 @@ export async function createApp() {
           status_duration_calculated_at: new Date(now).toISOString(),
         };
       });
-
-      const history = await db("intervention_status_history as h")
-        .leftJoin("statuses as s", "h.status_id", "s.id")
-        .where("h.intervention_id", inter.id)
-        .select("h.status_id", "s.name as status_name", "h.started_at", "h.ended_at", "h.started_at_ms", "h.ended_at_ms");
-
-      const durationByStatus = new Map<string, number>();
-      for (const row of history) {
-        const from = Number(row.started_at_ms) || timestampMs(row.started_at);
-        const to = row.ended_at ? (Number(row.ended_at_ms) || timestampMs(row.ended_at)) : now;
-        const seconds = durationSecondsFromEpoch(from, to) ?? 0;
-        const key = row.status_name || `Status ${row.status_id ?? "Onbekend"}`;
-        durationByStatus.set(key, (durationByStatus.get(key) || 0) + seconds);
-      }
-
-      const status_durations = Array.from(durationByStatus.entries()).map(([status_name, total_seconds]) => ({
-        status_name,
-        total_seconds,
-      }));
 
       const historyQuery = db("intervention_status_history as h")
         .join("teams as t", "h.team_id", "t.id")
@@ -2359,13 +2416,7 @@ export async function createApp() {
         )
         .orderBy("h.started_at", "asc")
         .orderBy("h.id", "asc");
-      if (req.session?.role === "VIEWER") {
-        if (viewerAidPostId) {
-          historyQuery.andWhere("t.aid_post_id", viewerAidPostId);
-        } else {
-          historyQuery.whereRaw("1 = 0");
-        }
-      }
+      if (isViewer) historyQuery.andWhere("t.aid_post_id", viewerAidPostId);
       const team_history = (await historyQuery).map((entry: any) => {
         const from = Number(entry.started_at_ms) || timestampMs(entry.started_at);
         const to = entry.ended_at ? (Number(entry.ended_at_ms) || timestampMs(entry.ended_at)) : now;
@@ -2375,6 +2426,12 @@ export async function createApp() {
           duration_calculated_at: new Date(now).toISOString(),
         };
       });
+      const durationByStatus = new Map<string, number>();
+      for (const entry of team_history) {
+        const key = entry.status_name || `Status ${entry.status_id ?? "Onbekend"}`;
+        durationByStatus.set(key, (durationByStatus.get(key) || 0) + entry.duration_seconds);
+      }
+      const status_durations = [...durationByStatus].map(([status_name, total_seconds]) => ({ status_name, total_seconds }));
 
       const services = serviceRows
         .filter((row: any) => Number(row.intervention_id) === Number(inter.id))
@@ -2452,7 +2509,7 @@ export async function createApp() {
         
         if (validTeamIds.length > 0) {
           const nowMs = Date.now();
-          const nowIso = new Date(nowMs).toISOString();
+          const nowDb = toDbTime(nowMs);
           await trx("intervention_teams").insert(
             validTeamIds.map((teamId: number) => ({ 
               intervention_id: id, 
@@ -2466,7 +2523,7 @@ export async function createApp() {
               intervention_id: id,
               team_id: teamId,
               status_id: resolvedStatusId || null,
-              started_at: nowIso,
+              started_at: nowDb,
               started_at_ms: nowMs,
               ended_at: null,
               ended_at_ms: null,
@@ -2591,7 +2648,7 @@ export async function createApp() {
               .where({ intervention_id: intervention.id })
               .whereIn("team_id", ids)
               .whereNull("ended_at")
-              .update({ ended_at: new Date(nowMs).toISOString(), ended_at_ms: nowMs });
+              .update({ ended_at: toDbTime(nowMs), ended_at_ms: nowMs });
 
             for (const t of linkedToRemove) {
               await setTeamCurrentStatus(trx, intervention.event_id, t.team_id, startStatusId);
@@ -2641,7 +2698,7 @@ export async function createApp() {
 
           if (teamsToAdd.length > 0) {
             const nowMs = Date.now();
-            const nowIso = new Date(nowMs).toISOString();
+            const nowDb = toDbTime(nowMs);
             const blockedTeams = await getBlockedTeamsForInterventionAdd(
               trx,
               intervention.event_id,
@@ -2668,7 +2725,7 @@ export async function createApp() {
                 intervention_id: intervention.id,
                 team_id: t.id,
                 status_id: targetStatusId,
-                started_at: nowIso,
+                started_at: nowDb,
                 started_at_ms: nowMs,
                 ended_at: null,
                 ended_at_ms: null,
@@ -2780,7 +2837,7 @@ export async function createApp() {
       await db.transaction(async trx => {
         await trx("interventions")
           .where({ id: intervention.id })
-          .update({ closed_at: new Date().toISOString() });
+          .update({ closed_at: toDbTime(Date.now()) });
 
         await writeActionLog(trx, req, {
           event_id: intervention.event_id,
@@ -2848,7 +2905,7 @@ export async function createApp() {
     const { status_id, aid_post_id } = req.body || {};
     const { id: interventionId, teamId } = req.params;
     try {
-      const status = await db("statuses").where({ id: status_id }).first();
+      const status = await db("statuses").where({ id: toPositiveInt(status_id) }).first();
       const intervention = await db("interventions").where({ id: interventionId }).first();
       const team = await db("teams").where({ id: teamId }).first();
       if (!intervention || !team || !status) {
@@ -2874,19 +2931,19 @@ export async function createApp() {
         }
 
         const nowMs = Date.now();
-        const nowIso = new Date(nowMs).toISOString();
+        const nowDb = toDbTime(nowMs);
 
         if (Number(status.is_start) !== 1) {
           await trx("intervention_status_history")
             .where({ intervention_id: interventionId, team_id: teamId })
             .whereNull("ended_at")
-            .update({ ended_at: nowIso, ended_at_ms: nowMs });
+            .update({ ended_at: nowDb, ended_at_ms: nowMs });
 
           await trx("intervention_status_history").insert({
             intervention_id: interventionId,
             team_id: teamId,
             status_id: status_id || null,
-            started_at: nowIso,
+            started_at: nowDb,
             started_at_ms: nowMs,
             ended_at: null,
             ended_at_ms: null,
@@ -2900,7 +2957,7 @@ export async function createApp() {
           await trx("intervention_status_history")
             .where({ intervention_id: interventionId, team_id: teamId })
             .whereNull("ended_at")
-            .update({ ended_at: nowIso, ended_at_ms: nowMs });
+            .update({ ended_at: nowDb, ended_at_ms: nowMs });
         } else {
           await trx("intervention_teams")
             .where({ intervention_id: interventionId, team_id: teamId })
@@ -2976,7 +3033,7 @@ export async function createApp() {
 
         const startStatusId = await resolveStartStatusId(trx, intervention.event_id, requestedStatusId);
         const nowMs = Date.now();
-        const nowIso = new Date(nowMs).toISOString();
+        const nowDb = toDbTime(nowMs);
 
         await trx("intervention_teams")
           .where({ intervention_id: intervention.id, team_id: team.id })
@@ -2984,7 +3041,7 @@ export async function createApp() {
         await trx("intervention_status_history")
           .where({ intervention_id: intervention.id, team_id: team.id })
           .whereNull("ended_at")
-          .update({ ended_at: nowIso, ended_at_ms: nowMs });
+          .update({ ended_at: nowDb, ended_at_ms: nowMs });
         await setTeamCurrentStatus(trx, intervention.event_id, team.id, startStatusId);
         const closeReason = keepOpen ? null : await recalculateInterventionClosedState(trx, intervention.id);
 
@@ -3063,7 +3120,7 @@ export async function createApp() {
   });
 
   // Logs
-  app.get("/api/events/:id/logs", requireAuth, async (req, res) => {
+  app.get("/api/events/:id/logs", requireRole(["ROOT", "ADMIN", "OPERATOR"]), async (req, res) => {
     if (!await ensureEventAccess(req, res, req.params.id)) return;
     const page = Math.max(1, Number(req.query.page) || 1);
     const limit = Math.min(100, Math.max(10, Number(req.query.limit) || 20));
@@ -3075,6 +3132,17 @@ export async function createApp() {
     if (userId) baseQuery.andWhere({ actor_user_id: userId });
     if (teamId) baseQuery.andWhere({ team_id: teamId });
     if (interventionId) baseQuery.andWhere({ intervention_id: interventionId });
+
+    const search = typeof req.query.q === "string" ? req.query.q.trim().toLowerCase().slice(0, 100) : "";
+    if (search) {
+      const like = `%${search.replace(/[!%_]/g, "!$&")}%`;
+      const matches = (column: string) => [`LOWER(${column}) LIKE ? ESCAPE '!'`, [like]] as const;
+      baseQuery.andWhere((query) => {
+        query.whereRaw(...matches("message"))
+          .orWhereIn("team_id", db("teams").where({ event_id: req.params.id }).whereRaw(...matches("name")).select("id"))
+          .orWhereIn("intervention_id", db("interventions").where({ event_id: req.params.id }).whereRaw(...matches("title")).select("id"));
+      });
+    }
 
     const totalResult = await baseQuery.clone().count<{ count: number }>("id as count").first();
     const total = Number(totalResult?.count) || 0;
@@ -3095,7 +3163,7 @@ export async function createApp() {
     });
   });
 
-  app.get("/api/events/:id/log-users", requireAuth, async (req, res) => {
+  app.get("/api/events/:id/log-users", requireRole(["ROOT", "ADMIN", "OPERATOR"]), async (req, res) => {
     if (!await ensureEventAccess(req, res, req.params.id)) return;
     const users = await db("logs")
       .where({ event_id: req.params.id })
@@ -3114,7 +3182,14 @@ export async function createApp() {
 
   app.post("/api/events/:id/logs", requireRole(["ROOT", "ADMIN", "OPERATOR"]), async (req, res) => {
     if (!await ensureEventAccess(req, res, req.params.id)) return;
-    const { message, team_id, intervention_id } = req.body;
+    const message = requiredText(req.body?.message, 2000);
+    if (!message) return res.status(400).json({ error: "Notitie is verplicht en mag hoogstens 2000 tekens tellen" });
+    const { team_id, intervention_id } = req.body;
+    for (const [table, id] of [["teams", team_id], ["interventions", intervention_id]] as const) {
+      if (id && !await db(table).where({ id: toPositiveInt(id), event_id: req.params.id }).first()) {
+        return res.status(400).json({ error: "Ploeg of interventie hoort niet bij dit evenement" });
+      }
+    }
     await writeActionLog(db, req, {
       event_id: req.params.id,
       team_id: team_id || null,
@@ -3129,6 +3204,11 @@ export async function createApp() {
     const intervention = await db("interventions").where({ id: req.params.id }).first();
     if (!intervention) return res.status(404).json({ error: "Interventie niet gevonden" });
     if (!await ensureEventAccess(req, res, intervention.event_id)) return;
+    if ((req.session as any)?.role === "VIEWER") {
+      const aidPostId = await getViewerAidPostIdForEvent(req, intervention.event_id);
+      const own = await db("interventions").where({ id: intervention.id }).andWhere(withTeamOfAidPost(aidPostId)).first();
+      if (!own) return res.status(403).json({ error: "Geen toegang tot deze interventie" });
+    }
     const messages = await db("intervention_messages")
       .where({ intervention_id: req.params.id })
       .orderBy("created_at", "desc")
@@ -3136,8 +3216,8 @@ export async function createApp() {
     res.json(messages.map(withCreatedAt));
   });
 
-  app.post("/api/interventions/:id/messages", requireAuth, async (req: any, res) => {
-    const message = String(req.body?.message || "").trim();
+  app.post("/api/interventions/:id/messages", requireRole(["ROOT", "ADMIN", "OPERATOR"]), async (req: any, res) => {
+    const message = requiredText(req.body?.message, 2000);
     if (!message) return res.status(400).json({ error: "Bericht is verplicht" });
 
     const intervention = await db("interventions").where({ id: req.params.id }).first();
@@ -3485,6 +3565,14 @@ export async function createApp() {
       res.sendFile(path.join(process.cwd(), "dist", "index.html"));
     });
   }
+
+  app.use((error: any, req: any, res: any, next: any) => {
+    if (res.headersSent) return next(error);
+    // Fouten van de JSON-lezer (ongeldig of te groot) hebben een eigen 4xx-code.
+    const status = error?.status >= 400 && error?.status < 500 ? error.status : 500;
+    if (status === 500) console.error(`${req.method} ${req.path} failed:`, error);
+    res.status(status).json({ error: status === 500 ? "Er ging iets mis op de server" : "Ongeldig verzoek" });
+  });
 
   return app;
 }

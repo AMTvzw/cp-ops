@@ -6,7 +6,7 @@ import PasswordChangeButton from './PasswordChangeButton';
 
 const item = 'w-full min-h-11 px-4 rounded-lg border border-slate-200 bg-white text-slate-900 font-semibold flex items-center justify-center gap-2 hover:bg-slate-50';
 
-export default function AccountMenu() {
+export default function AccountMenu({ children }: { children?: React.ReactNode }) {
   const { user, logout, t } = useUser();
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -48,6 +48,7 @@ export default function AccountMenu() {
             <div className="font-bold text-slate-900 break-words">{user?.username}</div>
             <div className="text-sm text-slate-500">{t(`role.${user?.role || 'VIEWER'}`)}</div>
           </div>
+          {children}
           <LanguageSelector showNames className="min-h-11 !text-base" />
           <PasswordChangeButton label={t('password.changeTitle')} className={item} />
           <button type="button" onClick={logout} className={item}>

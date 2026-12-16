@@ -1,5 +1,6 @@
 import { differenceInCalendarDays, format, isValid, parseISO, subDays } from 'date-fns';
 import type { Locale } from 'date-fns';
+import { enUS, nl } from 'date-fns/locale';
 
 export type EventPhase = 'current' | 'planned' | 'past';
 
@@ -45,3 +46,5 @@ export const formatEventDates = (event: DatedEvent, locale: Locale, until: strin
     : start.getMonth() !== end.getMonth() ? 'd MMMM' : 'd';
   return `${format(start, pattern, { locale })} ${until} ${full(end)}`;
 };
+
+export const dateLocale = (languageCode: string) => (languageCode === 'nl' ? nl : enUS);

@@ -48,6 +48,12 @@ interface UserContextType {
   t: (key: string, vars?: Record<string, string | number>) => string;
 }
 
+/** Wie nog niet aangemeld is, krijgt de taal uit het adres: /nl/login is Nederlands. */
+const languageFromPath = () => {
+  const code = window.location.pathname.split('/')[1]?.toLowerCase();
+  return code in builtInTranslations ? code : 'en';
+};
+
 const UserContext = createContext<UserContextType | undefined>(undefined);
 
 const defaultLanguages: LanguageOption[] = [
@@ -57,7 +63,7 @@ const defaultLanguages: LanguageOption[] = [
 
 export function UserProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
-  const [languageCode, setLanguageCode] = useState('en');
+  const [languageCode, setLanguageCode] = useState(languageFromPath);
   const [languages, setLanguages] = useState<LanguageOption[]>(defaultLanguages);
   const [customTranslations, setCustomTranslations] = useState<Record<string, string>>({});
   const [settings, setSettings] = useState<Settings>({
@@ -102,7 +108,7 @@ export function UserProvider({ children }: { children: React.ReactNode }) {
     if (!user) {
       setLanguages(defaultLanguages);
       setCustomTranslations({});
-      setLanguageCode('en');
+      setLanguageCode(languageFromPath());
       return;
     }
 
@@ -139,7 +145,7 @@ export function UserProvider({ children }: { children: React.ReactNode }) {
   const logout = () => {
     fetch('/api/logout', { method: 'POST' }).finally(() => {
       setUser(null);
-      setLanguageCode('en');
+      setLanguageCode(languageFromPath());
       setCustomTranslations({});
       setLanguages(defaultLanguages);
     });

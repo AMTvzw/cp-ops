@@ -7,6 +7,8 @@ import { fetchJsonSafe } from '../utils/http';
 import { eventDay, eventPhase, formatEventDates, todayKey } from '../utils/eventDates';
 import type { EventPhase } from '../utils/eventDates';
 import AccountMenu from './AccountMenu';
+import AnnouncementModal, { toAnnouncement } from './AnnouncementModal';
+import type { Announcement } from './AnnouncementModal';
 import Modal from './Modal';
 
 interface EventCounts {
@@ -51,7 +53,7 @@ export default function Dashboard() {
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState('');
   const [newEvent, setNewEvent] = useState<ReturnType<typeof emptyEvent> | null>(null);
-  const [announcement, setAnnouncement] = useState<{ message: string; bg_color: string; is_active: boolean } | null>(null);
+  const [announcement, setAnnouncement] = useState<Announcement | null>(null);
 
   const fetchEvents = async () => {
     try {
@@ -106,17 +108,11 @@ export default function Dashboard() {
     try {
       const { response, data } = await fetchJsonSafe<{ message?: string; bg_color?: string; is_active?: unknown }>('/api/announcements');
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      setAnnouncement({ message: data?.message || '', bg_color: data?.bg_color || '#ef4444', is_active: !!data?.is_active });
+      setAnnouncement(toAnnouncement(data));
     } catch {
       // Niet openen met een leeg formulier: opslaan zou dan de bestaande melding wissen.
       setLoadFailed(true);
     }
-  };
-
-  const handleSaveAnnouncement = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!announcement || saving) return;
-    if (await post('/api/announcements', announcement, 'dashboard.announcementError')) setAnnouncement(null);
   };
 
   const openNewEvent = () => {
@@ -346,54 +342,13 @@ export default function Dashboard() {
       )}
 
       {announcement && (
-        <Modal title={t('dashboard.globalAnnouncement')} onClose={() => setAnnouncement(null)}>
-          <form onSubmit={handleSaveAnnouncement} className="flex flex-col gap-4">
-            <label className="block font-medium text-slate-700">
-              {t('dashboard.announcement.message')}
-              <textarea
-                data-initial-focus
-                required={announcement.is_active}
-                maxLength={2000}
-                value={announcement.message}
-                onChange={(e) => setAnnouncement((prev) => prev && { ...prev, message: e.target.value })}
-                className={`${input} h-28`}
-              />
-            </label>
-            <fieldset>
-              <legend className="font-medium text-slate-700 mb-2">{t('dashboard.announcement.color')}</legend>
-              <div className="flex flex-wrap gap-2">
-                {([['#ef4444', 'red'], ['#f97316', 'orange'], ['#eab308', 'yellow'], ['#3b82f6', 'blue'], ['#1e293b', 'dark']] as const).map(([color, name]) => (
-                  <button
-                    key={color}
-                    type="button"
-                    aria-label={t(`dashboard.color.${name}`)}
-                    aria-pressed={announcement.bg_color === color}
-                    onClick={() => setAnnouncement((prev) => prev && { ...prev, bg_color: color })}
-                    className={`w-11 h-11 rounded-full border-4 ${announcement.bg_color === color ? 'border-slate-900' : 'border-white'}`}
-                    style={{ backgroundColor: color }}
-                  />
-                ))}
-                <input
-                  type="color"
-                  aria-label={t('dashboard.color.custom')}
-                  value={announcement.bg_color}
-                  onChange={(e) => setAnnouncement((prev) => prev && { ...prev, bg_color: e.target.value })}
-                  className="w-11 h-11 cursor-pointer"
-                />
-              </div>
-            </fieldset>
-            <label className="flex items-center gap-3 min-h-11 font-medium text-slate-700">
-              <input
-                type="checkbox"
-                checked={announcement.is_active}
-                onChange={(e) => setAnnouncement((prev) => prev && { ...prev, is_active: e.target.checked })}
-                className="w-5 h-5"
-              />
-              {t('dashboard.announcement.active')}
-            </label>
-            {formFooter(() => setAnnouncement(null), t('common.save'))}
-          </form>
-        </Modal>
+        <AnnouncementModal
+          title={t('dashboard.globalAnnouncement')}
+          activeLabel={t('dashboard.announcement.active')}
+          initial={announcement}
+          url="/api/announcements"
+          onClose={() => setAnnouncement(null)}
+        />
       )}
     </div>
   );

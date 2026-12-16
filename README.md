@@ -107,6 +107,21 @@ The app starts with the backend and frontend in one process (via `server.ts` + V
 
 The development server also serves source files, so it only listens on `127.0.0.1` by default. Set `LISTEN_HOST=0.0.0.0` to test from another device on a trusted network. Never expose it to the internet; use a production build instead.
 
+## Testing
+
+New behaviour starts with a test: write the test, watch it fail, then write the code.
+
+```bash
+npm test           # logic and the whole API, about half a minute
+npm run test:e2e   # the real screens in a browser, desktop and phone
+npm run test:all   # type check and everything above: run this before every push
+```
+
+- Tests never use the database from `.env`. Each test file gets its own temporary SQLite database.
+- The screen tests use the Edge or Chrome that is already installed. Set `TEST_BROWSER` to use another Chromium browser.
+- `tests/server/access.test.ts` lists who may use each API route. A new route without a rule makes it fail.
+- To test against MySQL/MariaDB, set `TEST_MYSQL_URL` to a local server, for example `mysql://user:password@localhost:3306/`. Each file creates and drops its own `cpops_test_...` database. Servers on other computers are refused.
+
 ## Build for Production
 
 ```bash

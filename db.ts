@@ -8,6 +8,14 @@ const defaultAidPostName = 'Algemene hulppost';
 
 const dbClient = process.env.DB_CLIENT || 'sqlite3';
 const isMysqlClient = dbClient === 'mysql' || dbClient === 'mysql2';
+/**
+ * Tijdstip voor een databasekolom, altijd in UTC. Een streng ingestelde MySQL/MariaDB (de standaard)
+ * weigert de ISO-vorm met T en Z; soepele servers kapten die zelf af tot exact dezelfde waarde.
+ */
+export const toDbTime = (ms: number) => {
+  const iso = new Date(ms).toISOString();
+  return isMysqlClient ? iso.slice(0, 19).replace('T', ' ') : iso;
+};
 const defaultSqliteFilename = process.env.VERCEL ? '/tmp/cp_ops.sqlite' : 'data/cp_ops.sqlite';
 
 const sqliteFilePath = path.resolve(
@@ -62,21 +70,15 @@ const buildMysqlConnection = () => {
     };
   }
 
-  if (useSsl) {
-    return {
-      ...baseConnection,
-      connectTimeout,
-      enableKeepAlive: true,
-      keepAliveInitialDelay: 0,
-      ssl: { rejectUnauthorized },
-    };
-  }
-
   return {
     ...baseConnection,
     connectTimeout,
     enableKeepAlive: true,
     keepAliveInitialDelay: 0,
+    // De app schrijft UTC. Zonder dit leest de driver de tijden terug in de tijdzone van de computer
+    // en lijkt een interventie op een Belgische pc een of twee uur te vroeg gesloten.
+    timezone: 'Z',
+    ...(useSsl ? { ssl: { rejectUnauthorized } } : {}),
   };
 };
 
@@ -104,7 +106,15 @@ const db = knex({
             done(null, conn);
           },
         }
-      : undefined,
+      : {
+          min: 1,
+          max: 1,
+          // SQLite negeert verwijzingen tussen tabellen tenzij je ze per verbinding aanzet. Zonder dit
+          // blijven interventies en logregels van een verwijderd evenement gewoon staan.
+          afterCreate: (conn: any, done: (err: Error | null, connection: any) => void) => {
+            conn.run('PRAGMA foreign_keys = ON', (error: Error | null) => done(error, conn));
+          },
+        },
   acquireConnectionTimeout: asPositiveInt(process.env.DB_ACQUIRE_CONNECTION_TIMEOUT_MS, 15000),
   useNullAsDefault: dbClient === 'sqlite3',
 });
@@ -571,7 +581,7 @@ export async function initDb() {
     await db('intervention_status_history')
       .whereIn('id', openHistoryWithoutEpoch.map((row: any) => row.id))
       .update({
-        started_at: new Date(nowMs).toISOString(),
+        started_at: toDbTime(nowMs),
         started_at_ms: nowMs,
       });
   }
@@ -584,7 +594,7 @@ export async function initDb() {
     await db('team_current_statuses')
       .whereIn('team_id', currentStatusesWithoutEpoch.map((row: any) => row.team_id))
       .update({
-        updated_at: new Date(nowMs).toISOString(),
+        updated_at: toDbTime(nowMs),
         updated_at_ms: nowMs,
       });
   }
