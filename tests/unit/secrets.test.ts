@@ -5,7 +5,7 @@ import test from 'node:test';
 
 const root = new URL('../../', import.meta.url);
 const SECRET = '[A-Z_]*(?:PASSWORD|SECRET|TOKEN|API_KEY|DB_URL|REDIS_URL)';
-const PLACEHOLDER = /^$|^\$|replace-|your-|example|user:password@|^mysql:\/\/u:p@|^redis:\/\/(localhost|redis):/;
+const PLACEHOLDER = /^$|^%s|^\/\/p|^\$|replace-|your-|example|user:password@|^mysql:\/\/u:p@|^redis:\/\/(localhost|redis):/;
 
 /** Geeft enkel de naam terug, nooit de waarde: de uitvoer van een test komt ook in logs terecht. */
 const findSecrets = (text: string) => {

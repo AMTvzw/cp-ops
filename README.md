@@ -225,6 +225,23 @@ Direct server command:
 docker compose -f deploy/docker/docker-compose.server.yml up -d --build
 ```
 
+## Install on Proxmox
+
+One script creates a small Debian container with Node.js, MariaDB and Caddy (HTTPS). Run it in the Proxmox shell:
+
+```bash
+curl -fsSLo install.sh https://raw.githubusercontent.com/AMTvzw/cp-ops/main/deploy/proxmox/install.sh
+IP=10.0.0.50/24 GATEWAY=10.0.0.1 DOMAIN=cpops.example.org bash install.sh
+```
+
+Passwords are generated inside the container and stored only there. Nothing has to be reachable from the internet: use a VPN and point the name to the container's address. During setup you can copy the data of an existing CP-OPS database.
+
+Inside the container:
+- `cp-ops-update`: back-up, build the latest version, switch, and go back automatically if it does not start
+- `cp-ops-backup`: back-up now (also runs every night, the last 14 are kept in `/var/backups/cp-ops`)
+- `cp-ops-cert`: valid certificate through Let's Encrypt and DuckDNS
+- `cp-ops-import`: copy the data of another CP-OPS database
+
 ## Security Notes
 
 Before any real deployment, you should at minimum:
