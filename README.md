@@ -84,7 +84,7 @@ DEFAULT_ROOT_PASSWORD=replace-this-password
 # DB_HOST=localhost
 # DB_PORT=3306
 # DB_USER=root
-# DB_PASSWORD=password
+# DB_PASSWORD=replace-this-db-password
 # DB_NAME=cp_ops
 # DB_SSL=true
 # DB_SSL_REJECT_UNAUTHORIZED=true
@@ -217,6 +217,7 @@ Files included:
 - `deploy/docker/Dockerfile`
 - `deploy/docker/docker-compose.yml`
 - `deploy/docker/docker-compose.server.yml` (direct server use with `.env` and bind mounts)
+- `deploy/k3s.yaml` (k3s/Kubernetes; all secrets come from a cluster secret, never from this file)
 
 Direct server command:
 

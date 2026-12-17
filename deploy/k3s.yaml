@@ -1,0 +1,65 @@
+# CP-OPS op k3s/Kubernetes. Zet hier NOOIT wachtwoorden in: dit bestand staat op GitHub.
+#
+# Alle instellingen (DB_*, SESSION_SECRET, DEFAULT_ROOT_PASSWORD, PUBLIC_ORIGIN ...) komen uit een secret
+# dat je één keer aanmaakt vanuit een eigen bestand buiten de repo. Zie .env.example voor de namen,
+# schrijf de waarden zonder aanhalingstekens:
+#
+#   kubectl create namespace cpops
+#   kubectl -n cpops create secret generic cp-ops-env --from-env-file=cp-ops.env
+#   kubectl apply -f deploy/k3s.yaml
+#
+# Na een wijziging: het secret verwijderen, opnieuw aanmaken en
+#   kubectl -n cpops rollout restart deployment/cpops
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: cpops
+  labels:
+    name: cpops
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cpops
+  namespace: cpops
+  labels:
+    app: cpops
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: cpops
+  template:
+    metadata:
+      labels:
+        app: cpops
+    spec:
+      containers:
+        - name: cpops
+          image: ravenvanhove/cp-ops:latest
+          ports:
+            - containerPort: 31987
+          envFrom:
+            - secretRef:
+                name: cp-ops-env
+          # Gaat voor op het secret.
+          env:
+            - name: NODE_ENV
+              value: "production"
+            - name: PORT
+              value: "31987"
+            - name: UPLOAD_STORAGE
+              value: "db"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: cpops
+  namespace: cpops
+spec:
+  selector:
+    app: cpops
+  ports:
+    - port: 31987
+      targetPort: 31987
+  type: LoadBalancer

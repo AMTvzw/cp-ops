@@ -7,5 +7,5 @@ data
 uploads
 .env
 .env.*
-deploy/k8s/
-deploy/docker/docker-compose*.yml
+deploy
+tests
