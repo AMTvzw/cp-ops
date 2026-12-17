@@ -4,6 +4,9 @@
 set -euo pipefail
 umask 022
 
+# Opnieuw uitvoeren kan zonder iets mee te geven: de vorige keuzes staan in install.conf.
+# shellcheck source=/dev/null
+[ ! -f /etc/cp-ops/install.conf ] || . /etc/cp-ops/install.conf
 DOMAIN=${DOMAIN:?DOMAIN ontbreekt}
 ADDRESS=${ADDRESS:-}
 BRANCH=${BRANCH:-main}
@@ -78,35 +81,7 @@ fi
 # Ook na een afgebroken eerste poging moet je dit wachtwoord nog te zien krijgen.
 ROOT_PASSWORD=$(sed -n 's/^DEFAULT_ROOT_PASSWORD=//p' "$ENV_FILE")
 
-say "Dienst instellen"
-cat > /etc/systemd/system/cp-ops.service <<UNIT
-[Unit]
-Description=CP-OPS
-After=network-online.target mariadb.service
-Wants=network-online.target
-Requires=mariadb.service
-
-[Service]
-User=cpops
-Group=cpops
-WorkingDirectory=$BASE/current
-EnvironmentFile=$ENV_FILE
-ExecStart=/usr/bin/node --import tsx server.ts
-Restart=always
-RestartSec=3
-NoNewPrivileges=yes
-PrivateTmp=yes
-PrivateDevices=yes
-ProtectSystem=strict
-ProtectHome=yes
-ReadWritePaths=/var/lib/cp-ops
-CapabilityBoundingSet=
-RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
-UMask=0077
-
-[Install]
-WantedBy=multi-user.target
-UNIT
+say "Diensten instellen"
 
 timer() { # naam, omschrijving, commando, tijdstip
   printf '[Unit]\nDescription=%s\n\n[Service]\nType=oneshot\nExecStart=%s\n' "$2" "$3" > "/etc/systemd/system/$1.service"
@@ -114,11 +89,11 @@ timer() { # naam, omschrijving, commando, tijdstip
 }
 timer cp-ops-backup "Back-up van CP-OPS" /usr/local/sbin/cp-ops-backup "*-*-* 02:30:00"
 timer cp-ops-cert "Certificaat van CP-OPS vernieuwen" "/usr/local/sbin/cp-ops-cert --renew" "*-*-* 03:40:00"
-for name in backup cert import update; do ln -sfn "$BASE/current/deploy/proxmox/$name.sh" "/usr/local/sbin/cp-ops-$name"; done
-printf 'DOMAIN=%s\nBRANCH=%s\n' "$DOMAIN" "$BRANCH" > "$CONFIG/install.conf"
-
-systemctl daemon-reload
-systemctl enable -q cp-ops.service
+for name in backup cert import services update; do ln -sfn "$BASE/current/deploy/proxmox/$name.sh" "/usr/local/sbin/cp-ops-$name"; done
+INSTANCES=$(sed -n 's/^INSTANCES=//p' "$CONFIG/install.conf" 2>/dev/null || true)
+printf 'DOMAIN=%s\nBRANCH=%s\nINSTANCES=%s\n' "$DOMAIN" "$BRANCH" "${INSTANCES:-2}" > "$CONFIG/install.conf"
+install -d -m 755 "$BASE/assets"
+bash "$HERE/services.sh"
 bash "$HERE/update.sh"
 bash "$HERE/cert.sh" --proxy-only
 systemctl enable -q --now cp-ops-backup.timer cp-ops-cert.timer

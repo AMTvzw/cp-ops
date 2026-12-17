@@ -51,6 +51,20 @@ test('evenementen', async (t) => {
     assert.equal((await s.operator.get(s.event)).status, 403, 'toegang is meteen weg');
   });
 
+  await t.test('een evenement dat niet bestaat, geeft "bestaat niet" en geen serverfout', async () => {
+    const missing = 999999;
+    const calls: [string, string, unknown?][] = [
+      ['GET', `/api/events/${missing}`], ['GET', `/api/events/${missing}/interventions`], ['GET', `/api/events/${missing}/teams`],
+      ['POST', `/api/events/${missing}/logs`, { message: 'x' }], ['POST', `/api/events/${missing}/interventions`, { title: 'x' }],
+      ['POST', `/api/events/${missing}/teams`, { name: 'x', type: 'Terrein' }], ['POST', `/api/events/${missing}/aid-posts`, { name: 'x' }],
+    ];
+    for (const [method, path, body] of calls) {
+      assert.equal((await app.root[method === "GET" ? "get" : "post"](path, body as any)).status, 404, `${method} ${path}`);
+      // Wie geen beheerder is, leert niet of het evenement bestaat.
+      assert.equal((await s.operator[method === "GET" ? "get" : "post"](path, body as any)).status, 403, `${method} ${path} als operator`);
+    }
+  });
+
   await t.test('eventmelding', async () => {
     const send = (body: object) => s.admin.post(`${s.event}/announcement`, { message: 'Onweer op komst', bg_color: '#ef4444', is_active: true, ...body });
     assert.equal((await send({})).status, 200);

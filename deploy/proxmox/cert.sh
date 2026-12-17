@@ -16,6 +16,8 @@ die() { echo "FOUT: $*" >&2; exit 1; }
 proxy() {
   local tls="tls internal"
   [ ! -f "$CERTS/site.crt" ] || tls="tls $CERTS/site.crt $CERTS/site.key"
+  local upstreams
+  upstreams=$(sed 's/^/127.0.0.1:/' "$CONFIG/ports" 2>/dev/null | tr '\n' ' ')
   cat > /etc/caddy/Caddyfile.nieuw <<CADDY
 {
 	admin off
@@ -25,12 +27,37 @@ proxy() {
 $DOMAIN {
 	$tls
 	encode gzip
-	reverse_proxy 127.0.0.1:31987
+
+	# Bestanden van alle recente versies: tijdens een update kan een browser nog naar de vorige vragen.
+	handle /assets/* {
+		root * /opt/cp-ops
+		header Cache-Control "public, max-age=31536000, immutable"
+		header X-Content-Type-Options nosniff
+		file_server
+	}
+
+	handle {
+		reverse_proxy ${upstreams:-127.0.0.1:31987} {
+			lb_policy round_robin
+			# Valt een exemplaar weg of herstart het, dan gaat de vraag naar een ander.
+			lb_try_duration 5s
+			lb_try_interval 250ms
+			fail_duration 3s
+			health_uri /api/settings
+			health_interval 2s
+			health_timeout 2s
+		}
+	}
 }
 CADDY
   caddy validate --adapter caddyfile --config /etc/caddy/Caddyfile.nieuw >/dev/null 2>&1 || die "instellingen van Caddy kloppen niet"
-  mv /etc/caddy/Caddyfile.nieuw /etc/caddy/Caddyfile
   systemctl enable -q caddy.service
+  # Een herstart van Caddy onderbreekt iedereen even: enkel als er echt iets verandert.
+  if cmp -s /etc/caddy/Caddyfile.nieuw /etc/caddy/Caddyfile && systemctl is-active -q caddy.service; then
+    rm -f /etc/caddy/Caddyfile.nieuw
+    return 0
+  fi
+  mv /etc/caddy/Caddyfile.nieuw /etc/caddy/Caddyfile
   systemctl restart caddy.service
 }
 if [ "${1:-}" = --proxy-only ]; then proxy; exit 0; fi

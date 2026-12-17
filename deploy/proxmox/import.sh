@@ -39,12 +39,14 @@ grep -q 'CREATE TABLE `interventions`' "$work/oud.sql" || die "dit lijkt geen CP
 
 if [ "$tables" != 0 ]; then
   /usr/local/sbin/cp-ops-backup
-  systemctl stop cp-ops.service
+  systemctl stop 'cp-ops@*.service'
 fi
 # Sorteervolgorde van MySQL 8 die MariaDB niet altijd kent.
 sed -i 's/utf8mb4_0900_ai_ci/utf8mb4_unicode_ci/g' "$work/oud.sql"
 mariadb -e "DROP DATABASE IF EXISTS cp_ops; CREATE DATABASE cp_ops CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
 mariadb cp_ops < "$work/oud.sql"
 mariadb -e "DROP TABLE IF EXISTS cp_ops.sessions"
-[ "$tables" = 0 ] || systemctl start cp-ops.service
+if [ "$tables" != 0 ]; then
+  while read -r port; do systemctl start "cp-ops@$port.service"; done < /etc/cp-ops/ports
+fi
 mariadb -N cp_ops -e "SELECT CONCAT('Overgenomen: ', (SELECT COUNT(*) FROM events), ' evenementen, ', (SELECT COUNT(*) FROM interventions), ' interventies, ', (SELECT COUNT(*) FROM users), ' gebruikers')"

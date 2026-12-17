@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Back-up van de database in deze container. Bewaart de laatste 14.
-# Terugzetten: systemctl stop cp-ops; zcat BESTAND | mariadb cp_ops; systemctl start cp-ops
+# Terugzetten: systemctl stop 'cp-ops@*'; zcat BESTAND | mariadb cp_ops; cp-ops-update
 set -euo pipefail
 umask 077
 dir=/var/backups/cp-ops

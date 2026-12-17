@@ -11,7 +11,7 @@ test('installatie op Proxmox', async (t) => {
   const root = new URL('../../', import.meta.url);
 
   await t.test('scripts stoppen bij een fout en blijven bruikbaar op Linux', async () => {
-    assert.deepEqual(names.sort(), ['backup.sh', 'cert.sh', 'import.sh', 'install.sh', 'setup.sh', 'update.sh']);
+    assert.deepEqual(names.sort(), ['backup.sh', 'cert.sh', 'import.sh', 'install.sh', 'services.sh', 'setup.sh', 'update.sh']);
     for (const [name, text] of scripts) assert.match(text, /^#!\/usr\/bin\/env bash\r?\n[\s\S]*\nset -euo pipefail\r?\n/, name);
     assert.match(await fs.readFile(new URL('.gitattributes', root), 'utf8'), /^\*\.sh text eol=lf\r?$/m);
   });

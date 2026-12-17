@@ -127,7 +127,8 @@ export const startApp = async (t: TestContext | { after: (fn: () => Promise<void
     return { id: Number(id), username };
   };
 
-  return { app, restart: createApp, db, baseUrl, root, login, addUser, anonymous: () => createClient(baseUrl) };
+  const { withInitLock } = await import('../../db.ts');
+  return { app, restart: createApp, withInitLock, db, baseUrl, root, login, addUser, anonymous: () => createClient(baseUrl) };
 };
 
 export type TestApp = Awaited<ReturnType<typeof startApp>>;
@@ -188,3 +189,17 @@ export const createScenario = async ({ root, addUser, login }: TestApp, prefix =
 };
 
 export type Scenario = Awaited<ReturnType<typeof createScenario>>;
+
+/**
+ * Instellingen voor de app als apart proces, op een wegwerpdatabase in `dir`.
+ * Alles staat expliciet, ook leeg, zodat niets uit `.env` meespeelt.
+ */
+export const serverProcessEnv = (dir: string, port: number) => ({
+  PATH: process.env.PATH || '', SYSTEMROOT: process.env.SYSTEMROOT || '',
+  NODE_ENV: 'production', PORT: String(port), LISTEN_HOST: '127.0.0.1',
+  SESSION_SECRET: 'proces-test-proces-test-proces-test-proces', SESSION_COOKIE_SECURE: 'false',
+  DB_CLIENT: 'sqlite3', DB_FILENAME: path.join(dir, 'db.sqlite'), DB_URL: '', DB_HOST: '', DB_SSL: '',
+  UPLOAD_DIR: path.join(dir, 'uploads'), UPLOAD_STORAGE: 'fs',
+  DEFAULT_ROOT_USERNAME: ROOT.username, DEFAULT_ROOT_PASSWORD: ROOT.password,
+  REDIS_URL: '', PUBLIC_ORIGIN: '', APP_ORIGIN: '', ALLOWED_ORIGINS: '', VERCEL: '',
+});

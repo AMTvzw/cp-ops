@@ -236,6 +236,8 @@ IP=10.0.0.50/24 GATEWAY=10.0.0.1 DOMAIN=cpops.example.org bash install.sh
 
 Passwords are generated inside the container and stored only there. Nothing has to be reachable from the internet: use a VPN and point the name to the container's address. During setup you can copy the data of an existing CP-OPS database.
 
+Two copies of the app run side by side behind Caddy (`INSTANCES` in `/etc/cp-ops/install.conf`). If one crashes, the other takes over; an update restarts them one at a time, so users notice nothing. One copy keeps up with about 1000 users (`npx tsx tests/load/load.ts`, never against a live event).
+
 Inside the container:
 - `cp-ops-update`: back-up, build the latest version, switch, and go back automatically if it does not start
 - `cp-ops-backup`: back-up now (also runs every night, the last 14 are kept in `/var/backups/cp-ops`)

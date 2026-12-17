@@ -119,7 +119,36 @@ const db = knex({
   useNullAsDefault: dbClient === 'sqlite3',
 });
 
-export async function initDb() {
+let initQueue: Promise<unknown> = Promise.resolve();
+
+/**
+ * Draaien er meerdere exemplaren van de app, dan mag er maar één tegelijk de database bijwerken.
+ * Bij MySQL/MariaDB geldt de vergrendeling over alle processen heen.
+ */
+export const withInitLock = <T,>(work: () => Promise<T>): Promise<T> => {
+  const run = async () => {
+    if (!isMysqlClient) return work();
+    return db.transaction(async (holder) => {
+      // Deze verbinding houdt de vergrendeling vast; het werk zelf loopt over de gewone verbindingen.
+      const [[row]] = await holder.raw("SELECT GET_LOCK('cp_ops_init', 120) AS got");
+      if (Number(row?.got) !== 1) throw new Error("Database is bezet door een ander exemplaar van de app");
+      try {
+        return await work();
+      } finally {
+        await holder.raw("SELECT RELEASE_LOCK('cp_ops_init')");
+      }
+    });
+  };
+  const result = initQueue.then(run, run);
+  initQueue = result.catch(() => undefined);
+  return result;
+};
+
+export function initDb() {
+  return withInitLock(createOrUpdateTables);
+}
+
+async function createOrUpdateTables() {
   // App Languages Table
   if (!await db.schema.hasTable('app_languages')) {
     await db.schema.createTable('app_languages', (table) => {

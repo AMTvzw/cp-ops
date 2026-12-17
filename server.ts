@@ -267,6 +267,9 @@ declare module 'express-session' {
 
 const passwordMark = (hash: string) => hash.slice(-12);
 
+/** Open meldingskanalen: bij het stoppen worden ze meteen gesloten, zodat de browser elders opnieuw verbindt. */
+const openStreams = new Set<any>();
+
 export async function createApp() {
   const isProduction = process.env.NODE_ENV === "production";
   const configuredSessionIdleTimeoutMinutes = Number(process.env.SESSION_IDLE_TIMEOUT_MINUTES);
@@ -598,6 +601,11 @@ export async function createApp() {
       res.status(403).json({ error: "Geen toegang tot dit evenement" });
       return false;
     }
+    // Enkel wie overal toegang heeft, komt hier met een evenement dat niet bestaat; de rest kreeg al 403.
+    if (!await db("events").where({ id: toPositiveInt(eventId) ?? 0 }).first("id")) {
+      res.status(404).json({ error: "Evenement niet gevonden" });
+      return false;
+    }
     return true;
   };
 
@@ -920,17 +928,31 @@ export async function createApp() {
     return announcement || { message: "", bg_color: "#ef4444", is_active: 0 };
   };
 
-  const publishEventAnnouncement = async (eventId: number | string) => {
+  /** Wat elke open verbinding als laatste kreeg, per evenement. */
+  const lastAnnouncementPayload = new Map<string, string>();
+
+  const publishEventAnnouncement = async (eventId: number | string, onlyIfChanged = false) => {
     const key = String(eventId);
     const subscribers = eventAnnouncementSubscribers.get(key);
     if (!subscribers || subscribers.size === 0) return;
 
     const announcement = await getEventAnnouncement(eventId);
     const payload = `data: ${JSON.stringify(announcement)}\n\n`;
+    if (onlyIfChanged && lastAnnouncementPayload.get(key) === payload) return;
+    lastAnnouncementPayload.set(key, payload);
     for (const streamRes of subscribers) {
       streamRes.write(payload);
     }
   };
+
+  // Draaien er meerdere exemplaren van de app, dan kan een melding via een ander exemplaar binnengekomen zijn.
+  // Daarom kijkt elk exemplaar geregeld in de database, maar enkel voor evenementen waar iemand naar luistert.
+  const announcementSync = setInterval(() => {
+    for (const eventId of eventAnnouncementSubscribers.keys()) {
+      publishEventAnnouncement(eventId, true).catch((error) => console.error("announcement sync failed:", error?.message || error));
+    }
+  }, Math.max(500, Number(process.env.ANNOUNCEMENT_SYNC_MS) || 2000));
+  announcementSync.unref();
 
   const csvEscape = (value: unknown) => {
     const str = value == null ? "" : withoutFormula(String(value));
@@ -1518,10 +1540,13 @@ export async function createApp() {
 
     const subscribers = eventAnnouncementSubscribers.get(eventId) || new Set<any>();
     subscribers.add(res);
+    openStreams.add(res);
     eventAnnouncementSubscribers.set(eventId, subscribers);
 
     const announcement = await getEventAnnouncement(eventId);
-    res.write(`data: ${JSON.stringify(announcement)}\n\n`);
+    const payload = `data: ${JSON.stringify(announcement)}\n\n`;
+    if (!lastAnnouncementPayload.has(eventId)) lastAnnouncementPayload.set(eventId, payload);
+    res.write(payload);
 
     const keepAlive = setInterval(() => {
       res.write(": keep-alive\n\n");
@@ -1529,11 +1554,13 @@ export async function createApp() {
 
     req.on("close", () => {
       clearInterval(keepAlive);
+      openStreams.delete(res);
       const current = eventAnnouncementSubscribers.get(eventId);
       if (!current) return;
       current.delete(res);
       if (current.size === 0) {
         eventAnnouncementSubscribers.delete(eventId);
+        lastAnnouncementPayload.delete(eventId);
       }
     });
   });
@@ -3628,9 +3655,29 @@ if (isDirectRun) {
   const HOST = process.env.LISTEN_HOST || (process.env.NODE_ENV === "production" ? "0.0.0.0" : "127.0.0.1");
   createApp()
     .then((app) => {
-      app.listen(PORT, HOST, () => {
+      const server = app.listen(PORT, HOST, () => {
         console.log(`Server running on http://localhost:${PORT} (listening on ${HOST})`);
       });
+      // Bij een herstart (update, of systemd) eerst afmaken wat loopt; nieuwe vragen gaan dan naar een ander exemplaar.
+      let stopping = false;
+      const stop = (signal: string) => {
+        if (stopping) return;
+        stopping = true;
+        console.log(`${signal}: server stopt`);
+        server.close(async () => {
+          await db.destroy().catch(() => undefined);
+          process.exit(0);
+        });
+        for (const stream of openStreams) stream.end();
+        server.closeIdleConnections();
+        // Wat na 10 seconden nog openstaat, wordt afgebroken.
+        setTimeout(() => {
+          server.closeAllConnections();
+          process.exit(0);
+        }, 10_000).unref();
+      };
+      process.on("SIGTERM", () => stop("SIGTERM"));
+      process.on("SIGINT", () => stop("SIGINT"));
     })
     .catch((err) => {
       console.error("Failed to start server:", err);
